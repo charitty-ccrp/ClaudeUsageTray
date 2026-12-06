@@ -63,6 +63,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _launchRecheckTimer = new() { Interval = (int)AppConstants.ClaudeCodeLaunchRecheckDelay.TotalMilliseconds };
     private DateTimeOffset? _claudeCodeLastRenewal;
     private bool _claudeCodeSignInHintShown;
+    private bool _balloonOpensSignIn; // the balloon on screen is a sign-in hint, so clicking it opens the sign-in window
+    private DateTimeOffset? _loginExpiresAt; // Claude Code's refreshTokenExpiresAt, re-read after every check
+    private bool _loginExpiryWarned;
 
     private AppConfig _config;
     private string? _sessionKey;
@@ -129,8 +132,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _popup.SettingsClicked += (_, _) => ShowSettings();
         _popup.OpenClaudeClicked += (_, _) => OpenClaude();
         _popup.ExitClicked += (_, _) => ExitApp();
+        _popup.SignInClicked += (_, _) => { _popup.Hide(); SignInToClaudeCode(); };
 
         _notifyIcon = new NotifyIcon { ContextMenuStrip = _menu, Visible = true };
+        _notifyIcon.BalloonTipClicked += (_, _) => { if (_balloonOpensSignIn) SignInToClaudeCode(); _balloonOpensSignIn = false; };
+        _notifyIcon.BalloonTipClosed += (_, _) => _balloonOpensSignIn = false;
         _notifyIcon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
 
         _timer.Tick += (_, _) => { _service.Tick(); RefreshUi(); MaybeCheckForUpdates(); };
@@ -170,8 +176,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _state = state;
         Notify(state);
         OnRealReading(state);
+        _loginExpiresAt = !_mock && _config.AuthMode == AuthMode.ClaudeCodeOAuth ? _oauthClient?.LoginExpiresAt() : null;
         RefreshUi();
         MaybeAutoLaunchClaudeCode(state);
+        MaybeWarnLoginExpiry();
+    }
+
+    /// <summary>Once per login: a balloon a couple of days before Claude Code's login runs out, so the tray never goes dark.</summary>
+    private void MaybeWarnLoginExpiry()
+    {
+        var remaining = _loginExpiresAt - DateTimeOffset.UtcNow;
+        if (!UsageText.LoginExpiresSoon(remaining))
+        {
+            _loginExpiryWarned = false; // a new login moved the date out: warn again next time
+            return;
+        }
+        if (_loginExpiryWarned) return;
+        _loginExpiryWarned = true;
+        ShowSignInBalloon("Claude Code login expires soon", UsageText.LoginExpiryWarning(remaining!.Value) + " Click here to sign in.");
+    }
+
+    private void ShowSignInBalloon(string title, string text)
+    {
+        _notifyIcon.ShowBalloonTip(10_000, title, text, ToolTipIcon.Warning);
+        _balloonOpensSignIn = true; // after ShowBalloonTip: replacing an older balloon raises its Closed event first
     }
 
     /// <summary>
@@ -186,6 +214,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _claudeCodeSignInHintShown = false;
             return;
         }
+        // signed out: no background renewal can help, so say so at once (once per episode) and let the user sign in
+        if (state.Error == UsageErrorKind.SignedOut)
+        {
+            if (!_claudeCodeSignInHintShown)
+            {
+                _claudeCodeSignInHintShown = true;
+                ShowSignInBalloon("Signed out of Claude Code", UsageText.LongError(UsageErrorKind.SignedOut) + " Click here to sign in.");
+            }
+            return;
+        }
         var now = DateTimeOffset.UtcNow;
         if (!ClaudeCodeRecoveryPolicy.ShouldAutoLaunch(_config.AuthMode, state.Error, _config.AutoLaunchClaudeCode,
                 _claudeCodeLastRenewal, now, _claudeCodeAutoLauncher.IsRunning))
@@ -195,9 +233,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 state.Error == UsageErrorKind.CredentialUnavailable)
             {
                 _claudeCodeSignInHintShown = true;
-                _notifyIcon.ShowBalloonTip(10_000, "Claude Code sign-in needed",
-                    "Claude Code's login could not be renewed automatically. Use \"Sign in to Claude Code...\" from the tray menu.",
-                    ToolTipIcon.Warning);
+                ShowSignInBalloon("Claude Code sign-in needed",
+                    "Claude Code's login could not be renewed automatically. Click here (or Sign in in the popup) to sign in.");
             }
             return;
         }
@@ -425,7 +462,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private PanelModel BuildModel(DateTimeOffset now) =>
         PanelModelBuilder.Build(_state, now, _service.BurnRates, SourceBadge(), CredentialAgeDays(), _service.IsRefreshing,
-            CurrentEstimate(now));
+            CurrentEstimate(now), _loginExpiresAt - now);
 
     private string SourceBadge() =>
         _mock ? "Mock data" : _config.AuthMode == AuthMode.ClaudeCodeOAuth ? "Claude Code" : "Cookie";

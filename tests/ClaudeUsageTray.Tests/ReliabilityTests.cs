@@ -49,6 +49,7 @@ public class BackoffJitterTests
     [InlineData(UsageErrorKind.Authentication, false)]
     [InlineData(UsageErrorKind.CredentialUnavailable, false)]
     [InlineData(UsageErrorKind.Forbidden, false)]
+    [InlineData(UsageErrorKind.SignedOut, false)]
     public void Only_self_healing_errors_count_as_transient(UsageErrorKind kind, bool expected) =>
         Assert.Equal(expected, BackoffPolicy.IsTransient(kind));
 }

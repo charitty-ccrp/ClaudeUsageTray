@@ -95,7 +95,7 @@ public sealed class UsageService : IDisposable
     {
         if (_paused) return;
         var state = State;
-        if (state.Error is UsageErrorKind.Authentication or UsageErrorKind.NotConfigured) return;
+        if (state.Error is UsageErrorKind.Authentication or UsageErrorKind.NotConfigured or UsageErrorKind.SignedOut) return;
 
         var reset = state.Snapshot?.FiveHour.ResetsAt;
         var now = _clock();

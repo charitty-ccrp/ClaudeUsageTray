@@ -24,6 +24,7 @@ internal static class UsageText
         UsageErrorKind.Network => "No connection",
         UsageErrorKind.CredentialUnavailable => "Claude Code login needed",
         UsageErrorKind.RateLimited => "Checking too often",
+        UsageErrorKind.SignedOut => "Signed out of Claude Code",
         _ => string.Empty,
     };
 
@@ -35,10 +36,20 @@ internal static class UsageText
         UsageErrorKind.Server => "Claude isn't responding right now. This app keeps trying.",
         UsageErrorKind.InvalidResponse => "Claude sent something unexpected. The usage endpoint may have changed.",
         UsageErrorKind.Network => "Can't reach Claude. Check your internet connection; this app keeps trying.",
-        UsageErrorKind.CredentialUnavailable => "Your Claude Code login is missing or expired. Open Claude Code or the Claude app once and this app reconnects by itself.",
+        UsageErrorKind.CredentialUnavailable => "Your Claude Code login is missing or expired. This app tries to renew it; if that doesn't work, click Sign in.",
         UsageErrorKind.RateLimited => "Claude asked this app to slow down. It waits a few minutes and tries again.",
+        UsageErrorKind.SignedOut => "Claude Code's login reached its time limit. Click Sign in; this app reconnects as soon as you finish.",
         _ => string.Empty,
     };
+
+    /// <summary>Warn this far ahead of Claude Code's login running out, so the user can sign in again before the tray goes dark.</summary>
+    public static readonly TimeSpan LoginExpiryWarningLead = TimeSpan.FromDays(2);
+
+    public static bool LoginExpiresSoon(TimeSpan? remaining) =>
+        remaining is { } r && r > TimeSpan.Zero && r <= LoginExpiryWarningLead;
+
+    public static string LoginExpiryWarning(TimeSpan remaining) =>
+        $"Claude Code's login runs out in {TimeFormatter.FormatRemaining(remaining)}. Click Sign in to renew it now and avoid a gap.";
 
     public static string ResetText(UsageState state, DateTimeOffset now, bool withClock)
     {

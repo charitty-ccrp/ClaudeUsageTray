@@ -54,6 +54,7 @@ public class ClaudeCodeRecoveryPolicyTests
     [InlineData(UsageErrorKind.Network)]
     [InlineData(UsageErrorKind.Server)]
     [InlineData(UsageErrorKind.None)]
+    [InlineData(UsageErrorKind.SignedOut)] // nothing to renew: only a new sign-in helps
     public void Only_reacts_to_credential_unavailable_not_other_errors(UsageErrorKind error) =>
         Assert.False(Should(error: error));
 

@@ -255,6 +255,32 @@ public class PanelModelTests
     }
 
     [Fact]
+    public void Signed_out_shows_sign_in_and_waits_for_the_user()
+    {
+        var state = Ok(40) with { IsStale = true, Error = UsageErrorKind.SignedOut, NextAttemptAt = null };
+
+        var model = Build(state);
+
+        Assert.True(model.NeedsSignIn);
+        Assert.Equal("Signed out of Claude Code", model.ShortStatus);
+        Assert.EndsWith("waiting for you", model.Footer);
+        Assert.False(Build(Ok(40)).NeedsSignIn);
+    }
+
+    [Fact]
+    public void Login_about_to_run_out_warns_and_offers_sign_in()
+    {
+        var soon = PanelModelBuilder.Build(Ok(10), Now, new BurnRateTracker(), "Claude Code", null, false, loginExpiresIn: TimeSpan.FromHours(30));
+        var later = PanelModelBuilder.Build(Ok(10), Now, new BurnRateTracker(), "Claude Code", null, false, loginExpiresIn: TimeSpan.FromDays(9));
+
+        Assert.Equal(StatusTone.Warning, soon.Tone);
+        Assert.Contains("runs out in", soon.Status);
+        Assert.True(soon.NeedsSignIn);
+        Assert.Null(later.Status);
+        Assert.False(later.NeedsSignIn);
+    }
+
+    [Fact]
     public void Signature_is_stable_for_identical_content_and_changes_when_anything_visible_changes()
     {
         var a = Build(Ok(60, week: 18));
