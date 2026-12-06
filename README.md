@@ -124,6 +124,8 @@ To build only the portable .exe, double-click `build-portable.cmd`. It opens Exp
 
 **ถอนการติดตั้ง:** ถ้าใช้ตัวติดตั้ง ไปที่ Settings → Apps → Installed apps → Claude Usage Tray ถ้าใช้ไฟล์ portable ให้ปิดทางลัดใน Settings ของโปรแกรมแล้วลบไฟล์ทิ้ง
 
+**ถ้าขึ้น "Signed out of Claude Code":** Claude Code จำกัดอายุการล็อกอิน เมื่อครบเวลาจะออกจากระบบเอง ให้คลิกไอคอนแล้วกด **Sign in** หน้าล็อกอินจะเปิดในเบราว์เซอร์ (ไม่มีหน้าต่างดำ) ล็อกอินเสร็จตัวเลขจะกลับมาเอง โปรแกรมจะเตือนล่วงหน้า 2 วันก่อนหมดอายุด้วย
+
 **พบปัญหา:** คลิกขวาที่ไอคอน → **Copy diagnostics** (ข้อมูล login ถูกลบออกให้แล้ว) แล้วเปิด [issue ใหม่](https://github.com/charitty-ccrp/ClaudeUsageTray/issues/new/choose) ห้ามแปะ token หรือ cookie ลงใน issue เด็ดขาด
 
 โปรแกรมนี้ไม่ได้เกี่ยวข้องกับ Anthropic และอ่านตัวเลขจาก endpoint ที่ไม่มีเอกสารอย่างเป็นทางการ ซึ่งอาจเปลี่ยนหรือหยุดทำงานได้

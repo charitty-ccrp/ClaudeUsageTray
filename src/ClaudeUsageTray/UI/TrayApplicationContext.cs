@@ -66,7 +66,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _launchRecheckTimer = new() { Interval = (int)AppConstants.ClaudeCodeLaunchRecheckDelay.TotalMilliseconds };
     private DateTimeOffset? _claudeCodeLastRenewal;
     private bool _claudeCodeSignInHintShown;
-    private bool _balloonOpensSignIn; // the balloon on screen is a sign-in hint, so clicking it opens the sign-in window
+    private bool _lastBalloonOpensSignIn;
+    private (bool HasLogin, DateTimeOffset? ExpiresAt) _signInBaseline; // the login as it was when "Sign in" was clicked
     private DateTimeOffset? _loginExpiresAt; // Claude Code's refreshTokenExpiresAt, re-read after every check
     private bool _loginExpiryWarned;
     private readonly AwayAlertHold _awayAlerts = new();
@@ -140,8 +141,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _popup.SignInClicked += (_, _) => { _popup.Hide(); SignInToClaudeCode(); };
 
         _notifyIcon = new NotifyIcon { ContextMenuStrip = _menu, Visible = true };
-        _notifyIcon.BalloonTipClicked += (_, _) => { if (_balloonOpensSignIn) SignInToClaudeCode(); _balloonOpensSignIn = false; };
-        _notifyIcon.BalloonTipClosed += (_, _) => _balloonOpensSignIn = false;
+        // the clicked balloon is always the last one shown, so ShowBalloon's flag says whether it was a sign-in hint
+        _notifyIcon.BalloonTipClicked += (_, _) => { if (_lastBalloonOpensSignIn) SignInToClaudeCode(); };
         _notifyIcon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
 
         _timer.Tick += (_, _) => { _service.Tick(); RefreshUi(); MaybeCheckForUpdates(); ReleaseAwayAlerts(); };
@@ -201,10 +202,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
         ShowSignInBalloon("Claude Code login expires soon", UsageText.LoginExpiryWarning(remaining!.Value) + " Click here to sign in.");
     }
 
-    private void ShowSignInBalloon(string title, string text)
+    /// <summary>A balloon that opens the sign-in when clicked (see BalloonTipClicked).</summary>
+    private void ShowSignInBalloon(string title, string text) => ShowBalloon(10_000, title, text, ToolTipIcon.Warning, opensSignIn: true);
+
+    /// <summary>Every balloon goes through here, so a click is never mistaken for one on an older sign-in hint.</summary>
+    private void ShowBalloon(int timeout, string title, string text, ToolTipIcon icon, bool opensSignIn = false)
     {
-        _notifyIcon.ShowBalloonTip(10_000, title, text, ToolTipIcon.Warning);
-        _balloonOpensSignIn = true; // after ShowBalloonTip: replacing an older balloon raises its Closed event first
+        _lastBalloonOpensSignIn = opensSignIn;
+        _notifyIcon.ShowBalloonTip(timeout, title, text, icon);
     }
 
     /// <summary>
@@ -286,6 +291,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
         _hiddenSignIn = launcher;
+        _signInBaseline = LoginNow();
         Logger.Info("Started \"claude auth login --claudeai\" with no window; waiting for the user to finish in the browser.");
         _signInWatchTimer.Start();
         RefreshUi();
@@ -298,22 +304,31 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _signInWatchTimer.Stop();
             return;
         }
-        if (_hiddenSignIn.IsRunning) return; // IsRunning also stops it once SignInTimeout has passed
-        StopHiddenSignIn();
+        // done as soon as a new login is in the file (the CLI may take a moment to exit: let it, never kill it mid-write)
+        var login = LoginNow();
+        var signedIn = login.HasLogin && login != _signInBaseline;
+        if (!signedIn && _hiddenSignIn.IsRunning) return; // IsRunning also stops it once SignInTimeout has passed
 
-        if (_oauthClient?.HasLogin() == true)
+        if (signedIn)
         {
+            _signInWatchTimer.Stop();
+            _hiddenSignIn.Dispose(); // stops tracking only; the CLI finishes on its own
+            _hiddenSignIn = null;
             Logger.Info("Claude Code sign-in finished.");
             _service.RequestRefresh(); // in case the file watcher missed the write
-            _notifyIcon.ShowBalloonTip(5000, "Signed in to Claude Code", "Usage will show in a moment.", ToolTipIcon.Info);
+            ShowBalloon(5000, "Signed in", "Claude Code is signed in again. Usage will show in a moment.", ToolTipIcon.Info);
         }
         else
         {
-            Logger.Info("The browser sign-in ended without a login; opening the sign-in window instead.");
+            StopHiddenSignIn();
+            Logger.Info("The browser sign-in ended without a new login; opening the sign-in window instead.");
             OpenSignInWindow();
         }
         RefreshUi();
     }
+
+    private (bool HasLogin, DateTimeOffset? ExpiresAt) LoginNow() =>
+        (_oauthClient?.HasLogin() == true, _oauthClient?.LoginExpiresAt());
 
     private void StopHiddenSignIn()
     {
@@ -376,7 +391,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void ShowToast(IReadOnlyList<UsageNotification> alerts)
     {
         var toast = UsageText.Toast(alerts, DateTimeOffset.UtcNow);
-        _notifyIcon.ShowBalloonTip(10_000, toast.Title, toast.Text, toast.Warn ? ToolTipIcon.Warning : ToolTipIcon.Info);
+        ShowBalloon(10_000, toast.Title, toast.Text, toast.Warn ? ToolTipIcon.Warning : ToolTipIcon.Info);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -876,7 +891,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         try
         {
             Clipboard.SetText(string.Join(Environment.NewLine, lines));
-            _notifyIcon.ShowBalloonTip(3000, "Claude Usage", "Diagnostics copied to the clipboard.", ToolTipIcon.Info);
+            ShowBalloon(3000, "Claude Usage", "Diagnostics copied to the clipboard.", ToolTipIcon.Info);
         }
         catch (System.Runtime.InteropServices.ExternalException ex)
         {
