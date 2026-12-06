@@ -9,6 +9,7 @@ public sealed record UsageSnapshot(UsageResponse Usage, DateTimeOffset FetchedAt
     public const string SevenDayKey = "seven_day";
     public const string SevenDayOpusKey = "seven_day_opus";
     public const string SevenDaySonnetKey = "seven_day_sonnet";
+    public const string ExtraUsageKey = "extra_usage";
 
     public UsageEntry FiveHour => Usage.FiveHour;
 
@@ -21,6 +22,7 @@ public sealed record UsageSnapshot(UsageResponse Usage, DateTimeOffset FetchedAt
             if (Usage.SevenDay is { } week) list.Add(new(SevenDayKey, "WEEKLY", "wk", week));
             if (Usage.SevenDayOpus is { } opus) list.Add(new(SevenDayOpusKey, "WEEKLY OPUS", "opus", opus));
             if (Usage.SevenDaySonnet is { } sonnet) list.Add(new(SevenDaySonnetKey, "WEEKLY SONNET", "sonnet", sonnet));
+            if (Usage.OtherWindows is { } others) list.AddRange(others);
             return list;
         }
     }

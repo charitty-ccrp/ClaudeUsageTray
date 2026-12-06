@@ -45,6 +45,46 @@ public class ClaudeUsageParsingTests
         Assert.Null(result.Usage.SevenDayOpus);
     }
 
+    [Fact]
+    public void Picks_up_new_windows_limits_and_extra_usage_without_code_changes()
+    {
+        const string json = """
+        {
+          "five_hour": { "utilization": 10 },
+          "seven_day_opus": { "utilization": 30, "resets_at": "2026-09-25T16:59:59Z" },
+          "seven_day_oauth_apps": { "utilization": 5, "resets_at": null },
+          "limits": [
+            { "group": "weekly", "scope": { "model": { "display_name": "Opus" } }, "percent": 31 },
+            { "group": "weekly", "scope": { "model": { "display_name": "Fable" } }, "percent": 12, "resets_at": "2026-09-25T16:59:59Z" },
+            { "group": "weekly", "scope": {}, "percent": 50 },
+            { "group": "weekly", "scope": { "model": { "display_name": "Bad" } }, "percent": 500 }
+          ],
+          "extra_usage": { "is_enabled": true, "monthly_limit": 2000, "used_credits": 500 }
+        }
+        """;
+
+        var usage = ClaudeUsageClient.ParseUsage(json).Usage!;
+        var windows = new UsageSnapshot(usage, DateTimeOffset.UtcNow).Windows;
+
+        Assert.Equal(["five_hour", "seven_day_opus", "seven_day_oauth_apps", "limit_weekly_fable", "extra_usage"],
+            windows.Select(w => w.Key));
+        Assert.Equal("WEEKLY OAUTH APPS", windows[2].Label);
+        Assert.Equal("WEEKLY FABLE", windows[3].Label);
+        Assert.Equal(12, windows[3].Entry.Utilization);
+        Assert.Equal(25, windows[4].Entry.Utilization); // 500 of 2000
+    }
+
+    [Theory]
+    [InlineData("""{ "is_enabled": false, "monthly_limit": 2000, "used_credits": 500 }""")]
+    [InlineData("""{ "is_enabled": true, "monthly_limit": 0, "used_credits": 500 }""")]
+    [InlineData("""{ "is_enabled": true, "monthly_limit": null, "used_credits": null }""")]
+    public void Extra_usage_is_left_out_when_off_or_without_a_limit(string extra)
+    {
+        var usage = ClaudeUsageClient.ParseUsage($$"""{ "five_hour": { "utilization": 10 }, "extra_usage": {{extra}} }""").Usage!;
+
+        Assert.Null(usage.OtherWindows);
+    }
+
     [Theory]
     [InlineData("""{ "five_hour": { "utilization": 0 } }""", 0)]
     [InlineData("""{ "five_hour": { "utilization": 100 } }""", 100)]

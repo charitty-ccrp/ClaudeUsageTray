@@ -42,6 +42,24 @@ public class OAuthCredentialParsingTests
     [InlineData("not json")]
     public void Rejects_unusable_credential_files(string json) =>
         Assert.Null(ClaudeCodeOAuthClient.ParseCredential(json));
+
+    [Fact]
+    public void Reads_when_the_login_itself_runs_out()
+    {
+        var credential = ClaudeCodeOAuthClient.ParseCredential(
+            """{ "claudeAiOauth": { "accessToken": "tok-123", "refreshTokenExpiresAt": 1794942724884 } }""");
+
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1794942724884), credential!.LoginExpiresAt);
+    }
+
+    [Theory]
+    [InlineData("""{ "claudeAiOauth": { "accessToken": "", "refreshToken": "", "loginEnded": "time_limit" } }""", true)]
+    [InlineData("""{ "claudeAiOauth": { "accessToken": "", "refreshToken": "" } }""", true)]
+    [InlineData("""{ "claudeAiOauth": { "accessToken": "", "refreshToken": "sk-ant-ort01-x" } }""", false)]
+    [InlineData("""{ "claudeAiOauth": {} }""", false)]
+    [InlineData("not json", false)]
+    public void Detects_a_login_claude_code_has_ended(string json, bool expected) =>
+        Assert.Equal(expected, ClaudeCodeOAuthClient.IsSignedOut(json));
 }
 
 public class ClaudeCodeOAuthClientTests
@@ -138,6 +156,43 @@ public class ClaudeCodeOAuthClientTests
 
         Assert.Equal(UsageErrorKind.CredentialUnavailable, result.Error);
         Assert.NotNull(BackoffPolicy.NextDelay(result.Error, 1, TimeSpan.FromSeconds(60)));
+    }
+
+    [Fact]
+    public async Task Signed_out_file_is_signed_out_without_a_request_and_is_not_retried()
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, ".credentials.json");
+        File.WriteAllText(path, """{ "claudeAiOauth": { "accessToken": "", "refreshToken": "", "loginEnded": "time_limit" } }""");
+        var handler = new FakeHandler(_ => Task.FromResult(FakeHandler.Json(ValidJson)));
+        using var client = Create(path, handler);
+
+        var result = await client.GetUsageAsync(CancellationToken.None);
+
+        Assert.Equal(UsageErrorKind.SignedOut, result.Error);
+        Assert.Empty(handler.Requests);
+        Assert.Null(BackoffPolicy.NextDelay(result.Error, 1, TimeSpan.FromSeconds(60)));
+        Assert.Null(client.LoginExpiresAt());
+    }
+
+    [Fact]
+    public async Task A_rejected_token_is_not_sent_again_until_claude_code_writes_a_new_one()
+    {
+        using var dir = new TempDir();
+        var path = WriteCredentials(dir, Now.AddHours(1), token: "sk-ant-oat01-OLD");
+        var status = HttpStatusCode.Unauthorized;
+        var handler = new FakeHandler(_ => Task.FromResult(FakeHandler.Json(ValidJson, status)));
+        using var client = Create(path, handler);
+
+        await client.GetUsageAsync(CancellationToken.None);
+        var again = await client.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(UsageErrorKind.CredentialUnavailable, again.Error);
+        Assert.Single(handler.Requests);
+
+        status = HttpStatusCode.OK;
+        WriteCredentials(dir, Now.AddHours(1), token: "sk-ant-oat01-NEW");
+        Assert.True((await client.GetUsageAsync(CancellationToken.None)).IsSuccess);
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     [Theory]

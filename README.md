@@ -13,9 +13,11 @@ A small Windows tray app that shows how much of your Claude **5-hour** and **wee
 - The tray icon is a ring that fills up and changes colour: green, then yellow at 70%, orange at 85% and red at 95%. The number sits inside the ring.
 
   <img src="docs/images/tray-icons.png" alt="Tray icons at 25%, 72%, 88% and 96%" width="320">
-- Click the icon for details: when the limit resets, the weekly bars, and a "could run out by" estimate.
-- Optional notifications when usage crosses 70%, 85% or 95%, and when a limit resets. Quiet hours can hold them back.
-- When Claude Code's login expires, it is renewed automatically in the background. No window opens.
+- Click the icon for details: when the limit resets, the weekly bars, and a "could run out by" estimate. Each bar has a small tick showing how much of its time has passed, so you can see at a glance whether you are using it faster than time goes by. Weekly windows say when they would run out at your pace.
+- Every limit Claude reports gets its own bar (weekly, per-model, extra usage), including new ones, without an app update.
+- Optional notifications when usage crosses 70%, 85% or 95%, and when a limit resets. Quiet hours can hold them back, "only when using faster than time passes" keeps on-pace sessions quiet, and alerts raised while you are away from the PC are shown when you come back.
+- Optional: the weekly limit as a thin inner ring in the tray icon.
+- When Claude Code's short-lived token expires, it is renewed automatically in the background. When Claude Code ends the login itself (it does so after a time limit), the popup shows **Sign in**: it opens Claude's sign-in page in your browser, with no console window, and the usage comes back as soon as you finish. You are also warned two days before that happens.
 - Optional: an always-on-top desktop overlay, and a clearly labelled "≈ 61% (est.)" between checks, worked out from your local Claude Code use. The icon colour and notifications always use Claude's real figure.
 
 ## Download and install
@@ -70,7 +72,8 @@ It pauses while the PC is locked. It waits for the network after sleep. If Claud
 
 | You see | Do this |
 |---|---|
-| "Claude Code login needed" | Usually nothing: the app renews Claude Code's login by itself in the background (it runs `claude auth status` with no window, and Claude Code renews its own token). If that fails, a notification says so: use **Sign in to Claude Code...** in the tray menu. |
+| "Claude Code login needed" | Usually nothing: the app renews Claude Code's login by itself in the background (it runs `claude auth status` with no window, and Claude Code renews its own token). If that fails, a notification says so: click **Sign in** in the popup. |
+| "Signed out of Claude Code" | Claude Code ended its login after its time limit. Click **Sign in** in the popup and finish in the browser. If no page opens, click **Sign in** again for a window that runs `claude auth login`. |
 | "Checking too often" | Nothing to do: it waits as long as Claude asks. If it keeps happening, switch to **Saver** in Settings. |
 | "Access blocked" (cookie mode) | claude.ai showed a Cloudflare check. Switch to the Claude Code login if you can. |
 | Icon shows `!` | No data yet. Hover the icon or open the popup for the reason. |
@@ -120,6 +123,8 @@ To build only the portable .exe, double-click `build-portable.cmd`. It opens Exp
 **ความต้องการของระบบ:** Windows 10 หรือ 11 แบบ 64-bit และมี Claude Code login อยู่ในเครื่อง (แนะนำ) หรือมีบัญชี claude.ai ไม่ต้องติดตั้ง .NET
 
 **ถอนการติดตั้ง:** ถ้าใช้ตัวติดตั้ง ไปที่ Settings → Apps → Installed apps → Claude Usage Tray ถ้าใช้ไฟล์ portable ให้ปิดทางลัดใน Settings ของโปรแกรมแล้วลบไฟล์ทิ้ง
+
+**ถ้าขึ้น "Signed out of Claude Code":** Claude Code จำกัดอายุการล็อกอิน เมื่อครบเวลาจะออกจากระบบเอง ให้คลิกไอคอนแล้วกด **Sign in** หน้าล็อกอินจะเปิดในเบราว์เซอร์ (ไม่มีหน้าต่างดำ) ล็อกอินเสร็จตัวเลขจะกลับมาเอง โปรแกรมจะเตือนล่วงหน้า 2 วันก่อนหมดอายุด้วย
 
 **พบปัญหา:** คลิกขวาที่ไอคอน → **Copy diagnostics** (ข้อมูล login ถูกลบออกให้แล้ว) แล้วเปิด [issue ใหม่](https://github.com/charitty-ccrp/ClaudeUsageTray/issues/new/choose) ห้ามแปะ token หรือ cookie ลงใน issue เด็ดขาด
 

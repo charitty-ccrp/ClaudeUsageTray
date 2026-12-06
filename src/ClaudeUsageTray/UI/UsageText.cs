@@ -24,6 +24,7 @@ internal static class UsageText
         UsageErrorKind.Network => "No connection",
         UsageErrorKind.CredentialUnavailable => "Claude Code login needed",
         UsageErrorKind.RateLimited => "Checking too often",
+        UsageErrorKind.SignedOut => "Signed out of Claude Code",
         _ => string.Empty,
     };
 
@@ -35,10 +36,23 @@ internal static class UsageText
         UsageErrorKind.Server => "Claude isn't responding right now. This app keeps trying.",
         UsageErrorKind.InvalidResponse => "Claude sent something unexpected. The usage endpoint may have changed.",
         UsageErrorKind.Network => "Can't reach Claude. Check your internet connection; this app keeps trying.",
-        UsageErrorKind.CredentialUnavailable => "Your Claude Code login is missing or expired. Open Claude Code or the Claude app once and this app reconnects by itself.",
+        UsageErrorKind.CredentialUnavailable => "Your Claude Code login is missing or expired. This app tries to renew it; if that doesn't work, click Sign in.",
         UsageErrorKind.RateLimited => "Claude asked this app to slow down. It waits a few minutes and tries again.",
+        UsageErrorKind.SignedOut => "Claude Code's login reached its time limit. Click Sign in; this app reconnects as soon as you finish.",
         _ => string.Empty,
     };
+
+    public const string SigningIn =
+        "Finish signing in on the page that opened in your browser; this updates by itself. No page opened? Click Sign in again.";
+
+    /// <summary>Warn this far ahead of Claude Code's login running out, so the user can sign in again before the tray goes dark.</summary>
+    public static readonly TimeSpan LoginExpiryWarningLead = TimeSpan.FromDays(2);
+
+    public static bool LoginExpiresSoon(TimeSpan? remaining) =>
+        remaining is { } r && r > TimeSpan.Zero && r <= LoginExpiryWarningLead;
+
+    public static string LoginExpiryWarning(TimeSpan remaining) =>
+        $"Claude Code's login runs out in {TimeFormatter.FormatRemaining(remaining)}. Click Sign in to renew it now and avoid a gap.";
 
     public static string ResetText(UsageState state, DateTimeOffset now, bool withClock)
     {
@@ -89,13 +103,17 @@ internal static class UsageText
     }
 
     /// <summary>"resets in 2d 05h (Sat 17:00)" for the smaller weekly rows; empty when Claude gave no reset time.</summary>
-    public static string WindowDetail(UsageEntry entry, DateTimeOffset now)
+    /// <param name="runsOutAt">From UsagePace.RunsOutAt: shown as "at this pace, runs out ..." when before the reset.</param>
+    public static string WindowDetail(UsageEntry entry, DateTimeOffset now, DateTimeOffset? runsOutAt = null)
     {
         if (entry.ResetsAt is not { } reset) return string.Empty;
         var remaining = reset - now;
         if (remaining <= TimeSpan.Zero) return "Refreshing...";
         var at = reset.ToLocalTime().ToString("ddd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        return $"Resets in {TimeFormatter.FormatRemainingLong(remaining)} ({at})";
+        var text = $"Resets in {TimeFormatter.FormatRemainingLong(remaining)} ({at})";
+        if (runsOutAt is { } empty && empty > now && empty < reset)
+            text += $" · at this pace, runs out {empty.ToLocalTime().ToString("ddd HH:mm", System.Globalization.CultureInfo.InvariantCulture)}";
+        return text;
     }
 
     /// <summary>The "could run out by" line. Text is null when there is nothing useful to say (stale data, limit reached).</summary>
@@ -136,7 +154,8 @@ internal static class UsageText
         UsageSnapshot.SevenDayKey => "Weekly",
         UsageSnapshot.SevenDayOpusKey => "Weekly Opus",
         UsageSnapshot.SevenDaySonnetKey => "Weekly Sonnet",
-        _ => windowKey,
+        UsageSnapshot.ExtraUsageKey => "Extra usage",
+        _ => windowKey.StartsWith("limit_") ? windowKey[6..].Replace('_', ' ') : ClaudeUsageClient.Humanize(windowKey).ToLowerInvariant(),
     };
 
     public static ToastContent Toast(IReadOnlyList<UsageNotification> items, DateTimeOffset now)

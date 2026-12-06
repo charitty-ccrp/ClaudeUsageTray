@@ -44,6 +44,20 @@ public class UsageServiceTests
     }
 
     [Fact]
+    public void The_running_loop_gets_the_first_value_and_spaces_out_repeat_refreshes()
+    {
+        var provider = new ScriptedProvider().Enqueue(Ok(63)).Enqueue(Ok(64));
+        using var service = Create(provider);
+
+        service.Start();
+        Assert.True(SpinWait.SpinUntil(() => service.State.Snapshot is not null, TimeSpan.FromSeconds(5)));
+
+        service.RequestRefresh(); // right after a good value: held for MinRequestGap, not sent at once
+        Thread.Sleep(500);
+        Assert.Equal(1, provider.Calls);
+    }
+
+    [Fact]
     public async Task Success_publishes_snapshot_with_plan_and_normal_delay()
     {
         var provider = new ScriptedProvider().Enqueue(Ok(63));

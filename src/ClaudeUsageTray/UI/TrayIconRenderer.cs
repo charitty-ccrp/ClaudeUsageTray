@@ -46,10 +46,10 @@ internal static class TrayIconRenderer
     /// The fill amount shows the level without relying on colour. Caller must dispose the result after the
     /// NotifyIcon stops using it.
     /// </summary>
-    public static TrayIconHandle Render(int? percent, UsageLevel level, bool stale)
+    public static TrayIconHandle Render(int? percent, UsageLevel level, bool stale, int? weekly = null)
     {
         var size = Math.Max(16, SystemInformation.SmallIconSize.Width);
-        using var bitmap = DrawTile(size, percent, level, stale);
+        using var bitmap = DrawTile(size, percent, level, stale, weekly);
         return new TrayIconHandle(bitmap.GetHicon());
     }
 
@@ -71,7 +71,8 @@ internal static class TrayIconRenderer
             FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip,
         };
 
-    public static Bitmap DrawTile(int size, int? percent, UsageLevel level, bool stale)
+    /// <param name="weekly">Optional weekly percentage, drawn as a thin inner ring between the main ring and the number.</param>
+    public static Bitmap DrawTile(int size, int? percent, UsageLevel level, bool stale, int? weekly = null)
     {
         var bitmap = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bitmap);
@@ -97,6 +98,21 @@ internal static class TrayIconRenderer
         {
             using var arc = new Pen(arcColor, stroke);
             g.DrawArc(arc, ring, -90, 360f * Math.Clamp(p, 0, 100) / 100f);
+        }
+
+        if (weekly is { } w && percent is not null)
+        {
+            var thin = Math.Max(1f, stroke * 0.4f);
+            var gap = stroke / 2 + thin / 2 + Math.Max(0.5f, size / 32f);
+            var inner = RectangleF.Inflate(ring, -gap, -gap);
+            var weeklyColor = UsageColor.Bar(UsageColor.Classify(w), dark: true);
+            if (stale) weeklyColor = Color.FromArgb(150, weeklyColor);
+            using (var weeklyTrack = new Pen(Color.FromArgb(0x40, 0x55, 0x55, 0x55), thin)) g.DrawEllipse(weeklyTrack, inner);
+            if (w > 0)
+            {
+                using var weeklyArc = new Pen(weeklyColor, thin);
+                g.DrawArc(weeklyArc, inner, -90, 360f * Math.Clamp(w, 0, 100) / 100f);
+            }
         }
 
         var text = percent is null ? "!" : withNumber ? TextFor(percent) : null;

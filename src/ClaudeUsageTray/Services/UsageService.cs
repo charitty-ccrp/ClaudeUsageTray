@@ -16,6 +16,11 @@ public sealed class UsageService : IDisposable
     private readonly SynchronizationContext? _ui;
     private readonly SemaphoreSlim _wake = new(0, 1);
 
+    /// <summary>Shortest time between two automatic or manual requests while the last one succeeded.</summary>
+    public static readonly TimeSpan MinRequestGap = TimeSpan.FromSeconds(15);
+
+    private long? _lastRequestTicks; // wall-clock (not _clock), so test clocks never stall the loop
+
     /// <summary>Transient failures stay quiet (last value shown normally) for this many attempts...</summary>
     public const int QuietFailureLimit = 3;
 
@@ -95,7 +100,7 @@ public sealed class UsageService : IDisposable
     {
         if (_paused) return;
         var state = State;
-        if (state.Error is UsageErrorKind.Authentication or UsageErrorKind.NotConfigured) return;
+        if (state.Error is UsageErrorKind.Authentication or UsageErrorKind.NotConfigured or UsageErrorKind.SignedOut) return;
 
         var reset = state.Snapshot?.FiveHour.ResetsAt;
         var now = _clock();
@@ -109,6 +114,12 @@ public sealed class UsageService : IDisposable
         {
             try
             {
+                // repeated Refresh clicks (or wake-ups) while the value is fresh and healthy would only ask Claude again
+                // for the same number; failures and first reads are never delayed, so a new sign-in shows at once
+                if (_lastRequestTicks is { } last && State.Error == UsageErrorKind.None && State.Snapshot is not null &&
+                    TimeSpan.FromMilliseconds(Environment.TickCount64 - last) is var sinceLast && sinceLast < MinRequestGap)
+                    await Task.Delay(MinRequestGap - sinceLast, cancellationToken).ConfigureAwait(false);
+                _lastRequestTicks = Environment.TickCount64;
                 await RefreshOnceAsync(cancellationToken).ConfigureAwait(false);
                 if (LastDelay is { } delay && !_paused)
                     await _wake.WaitAsync(delay, cancellationToken).ConfigureAwait(false);
@@ -118,6 +129,13 @@ public sealed class UsageService : IDisposable
             catch (OperationCanceledException)
             {
                 break;
+            }
+            catch (Exception ex)
+            {
+                // a bug here must not stop polling for good (the tray would sit at "Waiting for first update" forever)
+                Logger.Error($"Polling loop error: {ex.GetType().Name}: {ex.Message}");
+                try { await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
             }
         }
     }

@@ -11,4 +11,5 @@ public enum UsageErrorKind
     Network,          // DNS, connect, timeout
     CredentialUnavailable, // OAuth mode: Claude Code login missing/expired; retried automatically (it renews itself)
     RateLimited,      // HTTP 429; honours Retry-After
+    SignedOut,        // OAuth mode: Claude Code ended its login ("loginEnded"); only a new sign-in helps, so no retries
 }

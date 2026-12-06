@@ -20,6 +20,7 @@ internal sealed class UsageForm : Form
     private readonly Button _settings = MakeButton("Settings");
     private readonly Button _openClaude = MakeButton("claude.ai"); // opens https://claude.ai/ in the default browser
     private readonly Button _exit = MakeButton("Exit");
+    private readonly Button _signIn = MakeButton("Sign in"); // takes claude.ai's slot when the login is gone
     private Point _anchor;
 
     public UsageForm()
@@ -32,11 +33,13 @@ internal sealed class UsageForm : Form
         AutoScaleMode = AutoScaleMode.None; // the panel and Relayout() size everything from DeviceDpi themselves
         Text = "Claude Usage";
 
-        Controls.AddRange([_panel, _refresh, _settings, _openClaude, _exit]);
+        Controls.AddRange([_panel, _refresh, _settings, _openClaude, _signIn, _exit]);
         _refresh.Click += (_, _) => RefreshClicked?.Invoke(this, EventArgs.Empty);
         _settings.Click += (_, _) => SettingsClicked?.Invoke(this, EventArgs.Empty);
         _openClaude.Click += (_, _) => OpenClaudeClicked?.Invoke(this, EventArgs.Empty);
         _exit.Click += (_, _) => ExitClicked?.Invoke(this, EventArgs.Empty);
+        _signIn.Click += (_, _) => SignInClicked?.Invoke(this, EventArgs.Empty);
+        _signIn.Visible = false;
 
         ApplyTheme();
     }
@@ -45,6 +48,7 @@ internal sealed class UsageForm : Form
     public event EventHandler? SettingsClicked;
     public event EventHandler? OpenClaudeClicked;
     public event EventHandler? ExitClicked;
+    public event EventHandler? SignInClicked;
 
     /// <summary>Used to ignore the tray click that caused this popup to deactivate (otherwise it re-opens at once).</summary>
     public DateTime LastHiddenUtc { get; private set; } = DateTime.MinValue;
@@ -69,6 +73,8 @@ internal sealed class UsageForm : Form
     public void UpdateView(PanelModel model, bool refreshing)
     {
         _panel.SetModel(model);
+        _signIn.Visible = model.NeedsSignIn;
+        _openClaude.Visible = !model.NeedsSignIn;
         SetRefreshing(refreshing);
         Relayout();
         if (Visible) PositionNearTray();
@@ -102,7 +108,7 @@ internal sealed class UsageForm : Form
         var buttonWidth = (panelSize.Width - 2 * pad - 3 * gap) / 4;
         var y = border + panelSize.Height + Px(2);
         var x = border + pad;
-        foreach (var button in new[] { _refresh, _settings, _openClaude, _exit })
+        foreach (var button in new[] { _refresh, _settings, _signIn.Visible ? _signIn : _openClaude, _exit })
         {
             button.SetBounds(x, y, buttonWidth, buttonHeight);
             x += buttonWidth + gap;

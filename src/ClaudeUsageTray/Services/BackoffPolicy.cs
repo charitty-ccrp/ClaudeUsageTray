@@ -6,12 +6,13 @@ public static class BackoffPolicy
 {
     /// <summary>
     /// Delay before the next automatic attempt. Null means "do not retry automatically"
-    /// (wait for the user: 401 needs a new credential, NotConfigured needs setup).
+    /// (wait for the user: 401 needs a new credential, NotConfigured needs setup, SignedOut needs a sign-in, which the
+    /// credentials file watcher notices).
     /// </summary>
     public static TimeSpan? NextDelay(UsageErrorKind kind, int consecutiveFailures, TimeSpan normalInterval, TimeSpan? retryAfter = null) => kind switch
     {
         UsageErrorKind.None => normalInterval,
-        UsageErrorKind.NotConfigured or UsageErrorKind.Authentication => null,
+        UsageErrorKind.NotConfigured or UsageErrorKind.Authentication or UsageErrorKind.SignedOut => null,
         UsageErrorKind.Forbidden => Pick(consecutiveFailures, 300, 600, 900),
         UsageErrorKind.RateLimited => AtLeast(Pick(consecutiveFailures, 60, 300, 900), retryAfter),
         _ => Pick(consecutiveFailures, 15, 30, 60, 120),

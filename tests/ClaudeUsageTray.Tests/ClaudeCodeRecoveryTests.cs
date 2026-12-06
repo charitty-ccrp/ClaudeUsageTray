@@ -54,6 +54,7 @@ public class ClaudeCodeRecoveryPolicyTests
     [InlineData(UsageErrorKind.Network)]
     [InlineData(UsageErrorKind.Server)]
     [InlineData(UsageErrorKind.None)]
+    [InlineData(UsageErrorKind.SignedOut)] // nothing to renew: only a new sign-in helps
     public void Only_reacts_to_credential_unavailable_not_other_errors(UsageErrorKind error) =>
         Assert.False(Should(error: error));
 
@@ -82,6 +83,19 @@ public class ClaudeCodeLauncherTests
             ClaudeCodeLauncher.PowerShellLoginArguments(@"C:\a\claude.exe"));
         Assert.Equal("-NoExit -Command \"& 'C:\\Users\\O''Brien\\claude.exe' auth login --claudeai\"",
             ClaudeCodeLauncher.PowerShellLoginArguments(@"C:\Users\O'Brien\claude.exe"));
+    }
+
+    [Fact]
+    public void A_hidden_run_with_a_longer_timeout_is_not_cut_off_early_and_stop_ends_it()
+    {
+        var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
+        using var launcher = new ClaudeCodeLauncher(arguments: "-n 30 127.0.0.1", workingDirectory: Path.GetTempPath(), resolve: () => ping,
+            hidden: true, hiddenTimeout: TimeSpan.FromMinutes(3));
+
+        Assert.True(launcher.Launch().Started);
+        Assert.True(launcher.IsRunning);
+        launcher.Stop();
+        Assert.True(SpinWait.SpinUntil(() => !launcher.IsRunning, TimeSpan.FromSeconds(10)));
     }
 
     [Fact]

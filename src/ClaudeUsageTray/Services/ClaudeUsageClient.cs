@@ -168,9 +168,10 @@ public sealed partial class ClaudeUsageClient : IUsageProvider, IDisposable
 
             var usage = new UsageResponse(
                 fiveHour,
-                ParseOptionalEntry(root, "seven_day"),
-                ParseOptionalEntry(root, "seven_day_opus"),
-                ParseOptionalEntry(root, "seven_day_sonnet"));
+                ParseOptionalEntry(root, UsageSnapshot.SevenDayKey),
+                ParseOptionalEntry(root, UsageSnapshot.SevenDayOpusKey),
+                ParseOptionalEntry(root, UsageSnapshot.SevenDaySonnetKey),
+                ParseOtherWindows(root));
             return UsageFetchResult.Ok(usage);
         }
         catch (JsonException)
@@ -180,6 +181,87 @@ public sealed partial class ClaudeUsageClient : IUsageProvider, IDisposable
 
         static UsageFetchResult Invalid(string message) => UsageFetchResult.Fail(UsageErrorKind.InvalidResponse, message);
     }
+
+    private static readonly HashSet<string> KnownWindows =
+    [
+        UsageSnapshot.FiveHourKey, UsageSnapshot.SevenDayKey, UsageSnapshot.SevenDayOpusKey,
+        UsageSnapshot.SevenDaySonnetKey, UsageSnapshot.ExtraUsageKey,
+    ];
+
+    /// <summary>
+    /// Everything beyond the four fixed windows: any other top-level object with a utilization (e.g.
+    /// seven_day_oauth_apps), per-model entries of the newer "limits" list that no window already covers, and
+    /// extra usage as a share of its monthly limit. Unknown shapes are skipped, never guessed.
+    /// </summary>
+    private static IReadOnlyList<UsageWindow>? ParseOtherWindows(JsonElement root)
+    {
+        var list = new List<UsageWindow>();
+        foreach (var property in root.EnumerateObject())
+        {
+            if (KnownWindows.Contains(property.Name) || property.Value.ValueKind != JsonValueKind.Object) continue;
+            if (ParseEntry(property.Value) is { } entry)
+                list.Add(new UsageWindow(property.Name, Humanize(property.Name), ShortLabel(property.Name), entry));
+        }
+
+        if (root.TryGetProperty("limits", out var limits) && limits.ValueKind == JsonValueKind.Array)
+        {
+            var taken = root.EnumerateObject().Select(p => p.Name).Concat(list.Select(w => w.Key)).ToList();
+            foreach (var item in limits.EnumerateArray())
+            {
+                if (ParseLimit(item) is not { } limit) continue;
+                // the same model's window may already be there as a top-level "seven_day_<model>" object
+                if (taken.Any(k => k.EndsWith("_" + limit.Model, StringComparison.OrdinalIgnoreCase))) continue;
+                var key = $"limit_{limit.Group}_{limit.Model}";
+                taken.Add(key);
+                list.Add(new UsageWindow(key, $"{Humanize(limit.Group)} {limit.DisplayName.ToUpperInvariant()}", limit.Model, limit.Entry));
+            }
+        }
+
+        if (ParseExtraUsage(root) is { } extra)
+            list.Add(new UsageWindow(UsageSnapshot.ExtraUsageKey, "EXTRA USAGE (MONTHLY)", "extra", extra));
+
+        return list.Count == 0 ? null : list;
+    }
+
+    private sealed record Limit(string Group, string Model, string DisplayName, UsageEntry Entry);
+
+    /// <summary>One "limits" item: { group, scope: { model: { display_name } }, percent, resets_at }.</summary>
+    private static Limit? ParseLimit(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object ||
+            ReadString(item, "group") is not { Length: > 0 } group ||
+            !item.TryGetProperty("scope", out var scope) || scope.ValueKind != JsonValueKind.Object ||
+            !scope.TryGetProperty("model", out var model) || model.ValueKind != JsonValueKind.Object ||
+            ReadString(model, "display_name") is not { Length: > 0 } display ||
+            !item.TryGetProperty("percent", out var percent) || percent.ValueKind != JsonValueKind.Number)
+            return null;
+        var value = percent.GetDouble();
+        if (double.IsNaN(value) || value < 0 || value > 100) return null;
+        var slug = new string(display.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+        return slug.Length == 0 ? null : new Limit(group, slug, display, new UsageEntry(value, ReadResetsAt(item)));
+    }
+
+    /// <summary>extra_usage { is_enabled, monthly_limit, used_credits[, utilization] } as a percentage of the monthly limit.</summary>
+    private static UsageEntry? ParseExtraUsage(JsonElement root)
+    {
+        if (!root.TryGetProperty(UsageSnapshot.ExtraUsageKey, out var extra) || extra.ValueKind != JsonValueKind.Object ||
+            !extra.TryGetProperty("is_enabled", out var enabled) || enabled.ValueKind != JsonValueKind.True)
+            return null;
+        if (ParseEntry(extra) is { } direct) return direct;
+        if (!extra.TryGetProperty("monthly_limit", out var limit) || limit.ValueKind != JsonValueKind.Number ||
+            !extra.TryGetProperty("used_credits", out var used) || used.ValueKind != JsonValueKind.Number)
+            return null;
+        var max = limit.GetDouble();
+        if (!(max > 0)) return null;
+        return new UsageEntry(Math.Clamp(used.GetDouble() / max * 100, 0, 100), null);
+    }
+
+    /// <summary>"seven_day_oauth_apps" → "WEEKLY OAUTH APPS"; "five_hour" → "5-HOUR".</summary>
+    public static string Humanize(string key) =>
+        key.Replace("seven_day", "weekly").Replace("five_hour", "5-hour").Replace('_', ' ').Trim().ToUpperInvariant();
+
+    private static string ShortLabel(string key) =>
+        key.Split('_', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } parts ? parts[^1].ToLowerInvariant() : key;
 
     private static UsageEntry? ParseOptionalEntry(JsonElement root, string name) =>
         root.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.Object ? ParseEntry(element) : null;
@@ -192,15 +274,15 @@ public sealed partial class ClaudeUsageClient : IUsageProvider, IDisposable
         if (double.IsNaN(value) || double.IsInfinity(value) || value < 0 || value > 100)
             return null;
 
-        DateTimeOffset? resetsAt = null;
-        if (element.TryGetProperty("resets_at", out var reset) && reset.ValueKind == JsonValueKind.String &&
-            DateTimeOffset.TryParse(reset.GetString(), CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
-        {
-            resetsAt = parsed;
-        }
-        return new UsageEntry(value, resetsAt);
+        return new UsageEntry(value, ReadResetsAt(element));
     }
+
+    private static DateTimeOffset? ReadResetsAt(JsonElement element) =>
+        element.TryGetProperty("resets_at", out var reset) && reset.ValueKind == JsonValueKind.String &&
+        DateTimeOffset.TryParse(reset.GetString(), CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
+            ? parsed
+            : null;
 
     public static IReadOnlyList<OrganizationInfo> ParseOrganizations(string json)
     {

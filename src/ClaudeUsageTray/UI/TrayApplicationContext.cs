@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using ClaudeUsageTray.App;
 using ClaudeUsageTray.Models;
 using ClaudeUsageTray.Services;
@@ -59,10 +60,17 @@ internal sealed class TrayApplicationContext : ApplicationContext
     // itself is gone and a real login is needed.
     private readonly ClaudeCodeLauncher _claudeCodeAutoLauncher = new(arguments: "auth status", hidden: true);
     private ClaudeCodeLauncher? _claudeCodeSignInLauncher;
+    private ClaudeCodeLauncher? _hiddenSignIn; // the windowless sign-in while the user finishes it in the browser
+    private readonly System.Windows.Forms.Timer _signInWatchTimer = new() { Interval = 2000 };
     private readonly ToolStripMenuItem _signInItem = new("Sign in to Claude Code...") { Visible = false };
     private readonly System.Windows.Forms.Timer _launchRecheckTimer = new() { Interval = (int)AppConstants.ClaudeCodeLaunchRecheckDelay.TotalMilliseconds };
     private DateTimeOffset? _claudeCodeLastRenewal;
     private bool _claudeCodeSignInHintShown;
+    private bool _lastBalloonOpensSignIn;
+    private (bool HasLogin, DateTimeOffset? ExpiresAt) _signInBaseline; // the login as it was when "Sign in" was clicked
+    private DateTimeOffset? _loginExpiresAt; // Claude Code's refreshTokenExpiresAt, re-read after every check
+    private bool _loginExpiryWarned;
+    private readonly AwayAlertHold _awayAlerts = new();
 
     private AppConfig _config;
     private string? _sessionKey;
@@ -124,16 +132,20 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.Add("Exit", null, (_, _) => ExitApp());
 
         _launchRecheckTimer.Tick += (_, _) => { _launchRecheckTimer.Stop(); _service.RequestRefresh(); };
+        _signInWatchTimer.Tick += (_, _) => Guard("sign-in watch", OnSignInWatchTick);
 
         _popup.RefreshClicked += (_, _) => _service.RequestRefresh();
         _popup.SettingsClicked += (_, _) => ShowSettings();
         _popup.OpenClaudeClicked += (_, _) => OpenClaude();
         _popup.ExitClicked += (_, _) => ExitApp();
+        _popup.SignInClicked += (_, _) => { _popup.Hide(); SignInToClaudeCode(); };
 
         _notifyIcon = new NotifyIcon { ContextMenuStrip = _menu, Visible = true };
+        // the clicked balloon is always the last one shown, so ShowBalloon's flag says whether it was a sign-in hint
+        _notifyIcon.BalloonTipClicked += (_, _) => { if (_lastBalloonOpensSignIn) SignInToClaudeCode(); };
         _notifyIcon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
 
-        _timer.Tick += (_, _) => { _service.Tick(); RefreshUi(); MaybeCheckForUpdates(); };
+        _timer.Tick += (_, _) => { _service.Tick(); RefreshUi(); MaybeCheckForUpdates(); ReleaseAwayAlerts(); };
         _timer.Start();
 
         StartWatchers();
@@ -170,8 +182,34 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _state = state;
         Notify(state);
         OnRealReading(state);
+        _loginExpiresAt = !_mock && _config.AuthMode == AuthMode.ClaudeCodeOAuth ? _oauthClient?.LoginExpiresAt() : null;
         RefreshUi();
         MaybeAutoLaunchClaudeCode(state);
+        MaybeWarnLoginExpiry();
+    }
+
+    /// <summary>Once per login: a balloon a couple of days before Claude Code's login runs out, so the tray never goes dark.</summary>
+    private void MaybeWarnLoginExpiry()
+    {
+        var remaining = _loginExpiresAt - DateTimeOffset.UtcNow;
+        if (!UsageText.LoginExpiresSoon(remaining))
+        {
+            _loginExpiryWarned = false; // a new login moved the date out: warn again next time
+            return;
+        }
+        if (_loginExpiryWarned) return;
+        _loginExpiryWarned = true;
+        ShowSignInBalloon("Claude Code login expires soon", UsageText.LoginExpiryWarning(remaining!.Value) + " Click here to sign in.");
+    }
+
+    /// <summary>A balloon that opens the sign-in when clicked (see BalloonTipClicked).</summary>
+    private void ShowSignInBalloon(string title, string text) => ShowBalloon(10_000, title, text, ToolTipIcon.Warning, opensSignIn: true);
+
+    /// <summary>Every balloon goes through here, so a click is never mistaken for one on an older sign-in hint.</summary>
+    private void ShowBalloon(int timeout, string title, string text, ToolTipIcon icon, bool opensSignIn = false)
+    {
+        _lastBalloonOpensSignIn = opensSignIn;
+        _notifyIcon.ShowBalloonTip(timeout, title, text, icon);
     }
 
     /// <summary>
@@ -186,6 +224,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _claudeCodeSignInHintShown = false;
             return;
         }
+        // signed out: no background renewal can help, so say so at once (once per episode) and let the user sign in
+        if (state.Error == UsageErrorKind.SignedOut)
+        {
+            if (!_claudeCodeSignInHintShown)
+            {
+                _claudeCodeSignInHintShown = true;
+                ShowSignInBalloon("Signed out of Claude Code", UsageText.LongError(UsageErrorKind.SignedOut) + " Click here to sign in.");
+            }
+            return;
+        }
         var now = DateTimeOffset.UtcNow;
         if (!ClaudeCodeRecoveryPolicy.ShouldAutoLaunch(_config.AuthMode, state.Error, _config.AutoLaunchClaudeCode,
                 _claudeCodeLastRenewal, now, _claudeCodeAutoLauncher.IsRunning))
@@ -195,9 +243,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 state.Error == UsageErrorKind.CredentialUnavailable)
             {
                 _claudeCodeSignInHintShown = true;
-                _notifyIcon.ShowBalloonTip(10_000, "Claude Code sign-in needed",
-                    "Claude Code's login could not be renewed automatically. Use \"Sign in to Claude Code...\" from the tray menu.",
-                    ToolTipIcon.Warning);
+                ShowSignInBalloon("Claude Code sign-in needed",
+                    "Claude Code's login could not be renewed automatically. Click here (or Sign in in the popup) to sign in.");
             }
             return;
         }
@@ -222,12 +269,81 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    /// <summary>Manual fallback: a PowerShell window running "claude auth login --claudeai", in case the automatic renewal cannot fix it (e.g. logged out).</summary>
+    /// <summary>
+    /// "Sign in": runs "claude auth login --claudeai" with no window, so the user only sees the browser sign-in page.
+    /// Clicking again while it waits, or the CLI ending (or timing out) without a login, opens the visible window instead.
+    /// </summary>
     private void SignInToClaudeCode()
+    {
+        if (_hiddenSignIn is not null)
+        {
+            Logger.Info("Sign in clicked again while the browser sign-in was pending; opening the sign-in window.");
+            StopHiddenSignIn();
+            OpenSignInWindow();
+            return;
+        }
+        var launcher = ClaudeCodeLauncher.ForHiddenSignIn();
+        var (started, _) = launcher.Launch();
+        if (!started)
+        {
+            launcher.Dispose();
+            OpenSignInWindow(); // says why (e.g. claude not installed) or works where the hidden run could not start
+            return;
+        }
+        _hiddenSignIn = launcher;
+        _signInBaseline = LoginNow();
+        Logger.Info("Started \"claude auth login --claudeai\" with no window; waiting for the user to finish in the browser.");
+        _signInWatchTimer.Start();
+        RefreshUi();
+    }
+
+    private void OnSignInWatchTick()
+    {
+        if (_hiddenSignIn is null)
+        {
+            _signInWatchTimer.Stop();
+            return;
+        }
+        // done as soon as a new login is in the file (the CLI may take a moment to exit: let it, never kill it mid-write)
+        var login = LoginNow();
+        var signedIn = login.HasLogin && login != _signInBaseline;
+        if (!signedIn && _hiddenSignIn.IsRunning) return; // IsRunning also stops it once SignInTimeout has passed
+
+        if (signedIn)
+        {
+            _signInWatchTimer.Stop();
+            _hiddenSignIn.Dispose(); // stops tracking only; the CLI finishes on its own
+            _hiddenSignIn = null;
+            Logger.Info("Claude Code sign-in finished.");
+            _service.RequestRefresh(); // in case the file watcher missed the write
+            ShowBalloon(5000, "Signed in", "Claude Code is signed in again. Usage will show in a moment.", ToolTipIcon.Info);
+        }
+        else
+        {
+            StopHiddenSignIn();
+            Logger.Info("The browser sign-in ended without a new login; opening the sign-in window instead.");
+            OpenSignInWindow();
+        }
+        RefreshUi();
+    }
+
+    private (bool HasLogin, DateTimeOffset? ExpiresAt) LoginNow() =>
+        (_oauthClient?.HasLogin() == true, _oauthClient?.LoginExpiresAt());
+
+    private void StopHiddenSignIn()
+    {
+        _signInWatchTimer.Stop();
+        _hiddenSignIn?.Stop();
+        _hiddenSignIn?.Dispose();
+        _hiddenSignIn = null;
+    }
+
+    /// <summary>Fallback: a PowerShell window running "claude auth login --claudeai", where the user can answer any prompt.</summary>
+    private void OpenSignInWindow()
     {
         if (_claudeCodeSignInLauncher?.IsRunning == true)
         {
-            MessageBox.Show("Claude Code is already open.", "Claude Usage", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("The Claude Code sign-in window is already open.", "Claude Usage", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         _claudeCodeSignInLauncher?.Dispose();
@@ -255,8 +371,46 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var alerts = NotificationFilter.Apply(_notifications.Evaluate(state), _config, DateTime.Now);
         if (alerts.Count == 0) return;
 
+        // a balloon nobody sees is lost: keep it until the user is back (see ReleaseAwayAlerts)
+        if (IdleTime() >= AwayAlertHold.AwayAfter)
+        {
+            _awayAlerts.Hold(alerts);
+            return;
+        }
+        ShowToast(alerts);
+    }
+
+    /// <summary>Called every second: once there is input again, shows what was held while the user was away.</summary>
+    private void ReleaseAwayAlerts()
+    {
+        if (_awayAlerts.Count == 0 || IdleTime() >= TimeSpan.FromSeconds(30)) return;
+        var held = NotificationFilter.Apply(_awayAlerts.Release(), _config, DateTime.Now); // settings or quiet hours may have changed
+        if (held.Count > 0) ShowToast(held);
+    }
+
+    private void ShowToast(IReadOnlyList<UsageNotification> alerts)
+    {
         var toast = UsageText.Toast(alerts, DateTimeOffset.UtcNow);
-        _notifyIcon.ShowBalloonTip(10_000, toast.Title, toast.Text, toast.Warn ? ToolTipIcon.Warning : ToolTipIcon.Info);
+        ShowBalloon(10_000, toast.Title, toast.Text, toast.Warn ? ToolTipIcon.Warning : ToolTipIcon.Info);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint Size;
+        public uint Time;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+    /// <summary>Time since the last keyboard or mouse input; zero if Windows cannot say (never hold alerts by mistake).</summary>
+    private static TimeSpan IdleTime()
+    {
+        var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+        return GetLastInputInfo(ref info)
+            ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.Time))
+            : TimeSpan.Zero;
     }
 
     private void RefreshUi()
@@ -273,10 +427,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // re-render the icon only when something visible changed (each render allocates a GDI icon)
         // a quiet (brief, transient) failure keeps the normal icon; only a lasting problem marks the value stale
         var showStale = _state.IsStale && !_state.IsQuietFailure;
-        var key = $"{percent}|{level}|{showStale}";
+        int? weekly = _config.IconShowsWeekly && snapshot?.Usage.SevenDay is { } week ? UsageMath.DisplayUtilization(week.Utilization) : null;
+        var key = $"{percent}|{level}|{showStale}|{weekly}";
         if (key != _iconKey)
         {
-            var next = TrayIconRenderer.Render(percent, level, showStale);
+            var next = TrayIconRenderer.Render(percent, level, showStale, weekly);
             _notifyIcon.Icon = next.Icon;
             _iconHandle?.Dispose();
             _iconHandle = next;
@@ -425,7 +580,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private PanelModel BuildModel(DateTimeOffset now) =>
         PanelModelBuilder.Build(_state, now, _service.BurnRates, SourceBadge(), CredentialAgeDays(), _service.IsRefreshing,
-            CurrentEstimate(now));
+            CurrentEstimate(now), _loginExpiresAt - now, signingIn: _hiddenSignIn is not null);
 
     private string SourceBadge() =>
         _mock ? "Mock data" : _config.AuthMode == AuthMode.ClaudeCodeOAuth ? "Claude Code" : "Cookie";
@@ -736,7 +891,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         try
         {
             Clipboard.SetText(string.Join(Environment.NewLine, lines));
-            _notifyIcon.ShowBalloonTip(3000, "Claude Usage", "Diagnostics copied to the clipboard.", ToolTipIcon.Info);
+            ShowBalloon(3000, "Claude Usage", "Diagnostics copied to the clipboard.", ToolTipIcon.Info);
         }
         catch (System.Runtime.InteropServices.ExternalException ex)
         {
@@ -793,6 +948,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // disposing only stops tracking the process handle; it does not close a CLI window the user is still using
         _claudeCodeAutoLauncher.Dispose();
         _claudeCodeSignInLauncher?.Dispose();
+        StopHiddenSignIn();
+        _signInWatchTimer.Dispose();
         _service.StateChanged -= OnStateChanged;
         _service.RefreshingChanged -= OnRefreshingChanged;
         _service.Dispose();
