@@ -147,7 +147,8 @@ internal static class UsageText
         UsageSnapshot.SevenDayKey => "Weekly",
         UsageSnapshot.SevenDayOpusKey => "Weekly Opus",
         UsageSnapshot.SevenDaySonnetKey => "Weekly Sonnet",
-        _ => windowKey,
+        UsageSnapshot.ExtraUsageKey => "Extra usage",
+        _ => windowKey.StartsWith("limit_") ? windowKey[6..].Replace('_', ' ') : ClaudeUsageClient.Humanize(windowKey).ToLowerInvariant(),
     };
 
     public static ToastContent Toast(IReadOnlyList<UsageNotification> items, DateTimeOffset now)
