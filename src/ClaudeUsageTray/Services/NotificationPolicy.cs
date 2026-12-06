@@ -74,17 +74,35 @@ public sealed class NotificationPolicy
 /// <summary>Applies the user's notification choices (which levels, resets, quiet hours) on top of NotificationPolicy.</summary>
 public static class NotificationFilter
 {
-    public static IReadOnlyList<UsageNotification> Apply(IReadOnlyList<UsageNotification> alerts, AppConfig config, DateTime localNow)
+    public static IReadOnlyList<UsageNotification> Apply(IReadOnlyList<UsageNotification> alerts, AppConfig config, DateTime localNow,
+        DateTimeOffset? now = null)
     {
         if (!config.NotificationsEnabled || InQuietHours(config, localNow)) return [];
+        var utcNow = now ?? DateTimeOffset.UtcNow;
         return alerts.Where(a => a.IsReset ? config.NotifyReset : a.Level switch
         {
-            UsageLevel.Warning => config.NotifyWarning,
-            UsageLevel.High => config.NotifyHigh,
-            UsageLevel.Critical => config.NotifyCritical,
+            UsageLevel.Warning => config.NotifyWarning && (!config.NotifyOnlyWhenAhead || IsAheadOfPace(a, utcNow)),
+            UsageLevel.High => config.NotifyHigh && (!config.NotifyOnlyWhenAhead || IsAheadOfPace(a, utcNow)),
+            UsageLevel.Critical => config.NotifyCritical, // 95% always matters, whatever the pace
             _ => false,
         }).ToArray();
     }
+
+    /// <summary>
+    /// True when more of the window is used than time has passed (e.g. 70% used 2 hours into a 5-hour window, 40%),
+    /// i.e. it will run out early at this pace. Unknown window length or reset time: true, so nothing is hidden by guessing.
+    /// </summary>
+    public static bool IsAheadOfPace(UsageNotification alert, DateTimeOffset now)
+    {
+        if (alert.ResetsAt is not { } reset || WindowLength(alert.WindowKey) is not { } length) return true;
+        var elapsed = 1 - (reset - now) / length;
+        return alert.Percent > Math.Clamp(elapsed, 0, 1) * 100;
+    }
+
+    private static TimeSpan? WindowLength(string key) =>
+        key == UsageSnapshot.FiveHourKey ? TimeSpan.FromHours(5)
+        : key.StartsWith("seven_day") || key.StartsWith("limit_weekly") ? TimeSpan.FromDays(7)
+        : null;
 
     public static bool InQuietHours(AppConfig config, DateTime localNow)
     {

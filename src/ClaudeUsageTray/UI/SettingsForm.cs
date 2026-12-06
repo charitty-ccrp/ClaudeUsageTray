@@ -40,6 +40,7 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _notifyHigh = new() { AutoSize = true, Text = "When usage reaches 85% (orange)" };
     private readonly CheckBox _notifyCritical = new() { AutoSize = true, Text = "When usage reaches 95% (red)" };
     private readonly CheckBox _notifyReset = new() { AutoSize = true, Text = "When a limit resets after a warning" };
+    private readonly CheckBox _notifyAhead = new() { AutoSize = true, Text = "70% and 85% only when using faster than time passes" };
     private readonly CheckBox _quiet = new() { AutoSize = true, Text = "Quiet hours, from" };
     private readonly ComboBox _quietStart = HourPicker();
     private readonly ComboBox _quietEnd = HourPicker();
@@ -142,6 +143,7 @@ internal sealed class SettingsForm : Form
         config.NotifyHigh = _notifyHigh.Checked;
         config.NotifyCritical = _notifyCritical.Checked;
         config.NotifyReset = _notifyReset.Checked;
+        config.NotifyOnlyWhenAhead = _notifyAhead.Checked;
         config.QuietHoursEnabled = _quiet.Checked;
         config.QuietStartHour = Math.Max(0, _quietStart.SelectedIndex);
         config.QuietEndHour = Math.Max(0, _quietEnd.SelectedIndex);
@@ -240,12 +242,13 @@ internal sealed class SettingsForm : Form
         _notifyHigh.Checked = config.NotifyHigh;
         _notifyCritical.Checked = config.NotifyCritical;
         _notifyReset.Checked = config.NotifyReset;
+        _notifyAhead.Checked = config.NotifyOnlyWhenAhead;
         _quiet.Checked = config.QuietHoursEnabled;
         _quietStart.SelectedIndex = Math.Clamp(config.QuietStartHour, 0, 23);
         _quietEnd.SelectedIndex = Math.Clamp(config.QuietEndHour, 0, 23);
 
         panel.Controls.Add(_notify);
-        CheckBox[] levels = [_notifyWarning, _notifyHigh, _notifyCritical, _notifyReset];
+        CheckBox[] levels = [_notifyWarning, _notifyHigh, _notifyCritical, _notifyReset, _notifyAhead];
         foreach (var box in levels)
         {
             box.Margin = new Padding(22, 4, 3, 0);

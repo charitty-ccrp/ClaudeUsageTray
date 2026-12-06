@@ -41,6 +41,10 @@ public sealed class AppConfig
     [JsonPropertyName("notifyReset")]
     public bool NotifyReset { get; set; } = true;
 
+    /// <summary>Hold back 70%/85% alerts while usage is no further through a window than time is (on pace to last).</summary>
+    [JsonPropertyName("notifyOnlyWhenAhead")]
+    public bool NotifyOnlyWhenAhead { get; set; }
+
     /// <summary>No pop-ups between QuietStartHour and QuietEndHour (local time, may wrap past midnight).</summary>
     [JsonPropertyName("quietHoursEnabled")]
     public bool QuietHoursEnabled { get; set; }

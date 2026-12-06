@@ -331,6 +331,37 @@ public class NotificationFilterTests
     }
 
     [Theory]
+    [InlineData(70, 4.0, true)]  // 4h of 5h left: 20% of the time gone, 70% used
+    [InlineData(70, 1.0, false)] // 80% of the time gone: on pace
+    [InlineData(90, 1.0, true)]
+    public void Pace_compares_usage_with_elapsed_time(int percent, double hoursLeft, bool ahead)
+    {
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var alert = new UsageNotification("five_hour", "5-hour", percent, UsageLevel.Warning, false, now.AddHours(hoursLeft));
+        Assert.Equal(ahead, NotificationFilter.IsAheadOfPace(alert, now));
+    }
+
+    [Fact]
+    public void Only_when_ahead_holds_back_on_pace_warnings_but_never_critical_or_unknown_windows()
+    {
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var config = new AppConfig { NotifyOnlyWhenAhead = true };
+        UsageNotification At(string key, int percent, UsageLevel level, DateTimeOffset? reset) => new(key, key, percent, level, false, reset);
+
+        var kept = NotificationFilter.Apply(
+        [
+            At("five_hour", 72, UsageLevel.Warning, now.AddMinutes(30)),  // 90% of the time gone: on pace, held back
+            At("five_hour", 72, UsageLevel.Warning, now.AddHours(4)),      // 20% gone: ahead, shown
+            At("seven_day", 86, UsageLevel.High, now.AddHours(12)),        // ~93% of the week gone: held back
+            At("five_hour", 96, UsageLevel.Critical, now.AddMinutes(5)),   // critical: always shown
+            At("extra_usage", 72, UsageLevel.Warning, null),               // unknown length: shown
+        ], config, new DateTime(2026, 1, 1, 12, 0, 0), now);
+
+        Assert.Equal([UsageLevel.Warning, UsageLevel.Critical, UsageLevel.Warning], kept.Select(a => a.Level));
+        Assert.Equal(["five_hour", "five_hour", "extra_usage"], kept.Select(a => a.WindowKey));
+    }
+
+    [Theory]
     [InlineData(22, 7, 23, true)]
     [InlineData(22, 7, 3, true)]
     [InlineData(22, 7, 7, false)]
