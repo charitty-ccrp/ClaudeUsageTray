@@ -92,17 +92,8 @@ public static class NotificationFilter
     /// True when more of the window is used than time has passed (e.g. 70% used 2 hours into a 5-hour window, 40%),
     /// i.e. it will run out early at this pace. Unknown window length or reset time: true, so nothing is hidden by guessing.
     /// </summary>
-    public static bool IsAheadOfPace(UsageNotification alert, DateTimeOffset now)
-    {
-        if (alert.ResetsAt is not { } reset || WindowLength(alert.WindowKey) is not { } length) return true;
-        var elapsed = 1 - (reset - now) / length;
-        return alert.Percent > Math.Clamp(elapsed, 0, 1) * 100;
-    }
-
-    private static TimeSpan? WindowLength(string key) =>
-        key == UsageSnapshot.FiveHourKey ? TimeSpan.FromHours(5)
-        : key.StartsWith("seven_day") || key.StartsWith("limit_weekly") ? TimeSpan.FromDays(7)
-        : null;
+    public static bool IsAheadOfPace(UsageNotification alert, DateTimeOffset now) =>
+        UsagePace.Elapsed(alert.WindowKey, alert.ResetsAt, now) is not { } elapsed || alert.Percent > elapsed * 100;
 
     public static bool InQuietHours(AppConfig config, DateTime localNow)
     {
@@ -111,5 +102,32 @@ public static class NotificationFilter
         return config.QuietStartHour < config.QuietEndHour
             ? hour >= config.QuietStartHour && hour < config.QuietEndHour
             : hour >= config.QuietStartHour || hour < config.QuietEndHour; // wraps past midnight
+    }
+}
+
+/// <summary>
+/// Alerts raised while the user is away from the PC, kept until they are back so none is missed. Only the latest alert
+/// per window is kept: a reset that followed a warning replaces it.
+/// </summary>
+public sealed class AwayAlertHold
+{
+    /// <summary>No keyboard or mouse input for this long counts as away.</summary>
+    public static readonly TimeSpan AwayAfter = TimeSpan.FromMinutes(5);
+
+    private readonly Dictionary<string, UsageNotification> _held = [];
+
+    public int Count => _held.Count;
+
+    public void Hold(IEnumerable<UsageNotification> alerts)
+    {
+        foreach (var alert in alerts) _held[alert.WindowKey] = alert;
+    }
+
+    /// <summary>Everything held, in the order first held, and empties the hold.</summary>
+    public IReadOnlyList<UsageNotification> Release()
+    {
+        var all = _held.Values.ToArray();
+        _held.Clear();
+        return all;
     }
 }

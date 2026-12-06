@@ -41,6 +41,10 @@ public sealed class AppConfig
     [JsonPropertyName("notifyReset")]
     public bool NotifyReset { get; set; } = true;
 
+    /// <summary>Also draw the weekly limit in the tray icon, as a thin inner ring.</summary>
+    [JsonPropertyName("iconShowsWeekly")]
+    public bool IconShowsWeekly { get; set; }
+
     /// <summary>Hold back 70%/85% alerts while usage is no further through a window than time is (on pace to last).</summary>
     [JsonPropertyName("notifyOnlyWhenAhead")]
     public bool NotifyOnlyWhenAhead { get; set; }

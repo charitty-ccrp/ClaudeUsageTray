@@ -34,8 +34,12 @@ public sealed class ClaudeCodeOAuthClient : IUsageProvider, IDisposable
         };
     }
 
-    public static string DefaultCredentialsPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", ".credentials.json");
+    /// <summary>Where Claude Code keeps its login: CLAUDE_CONFIG_DIR when set (as Claude Code itself does), else ~/.claude.</summary>
+    public static string DefaultCredentialsPath { get; } = CredentialsPath(
+        Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    public static string CredentialsPath(string? configDir, string userProfile) =>
+        Path.Combine(string.IsNullOrWhiteSpace(configDir) ? Path.Combine(userProfile, ".claude") : configDir.Trim(), ".credentials.json");
 
     public async Task<UsageFetchResult> GetUsageAsync(CancellationToken cancellationToken)
     {

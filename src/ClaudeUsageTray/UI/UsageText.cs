@@ -103,13 +103,17 @@ internal static class UsageText
     }
 
     /// <summary>"resets in 2d 05h (Sat 17:00)" for the smaller weekly rows; empty when Claude gave no reset time.</summary>
-    public static string WindowDetail(UsageEntry entry, DateTimeOffset now)
+    /// <param name="runsOutAt">From UsagePace.RunsOutAt: shown as "at this pace, runs out ..." when before the reset.</param>
+    public static string WindowDetail(UsageEntry entry, DateTimeOffset now, DateTimeOffset? runsOutAt = null)
     {
         if (entry.ResetsAt is not { } reset) return string.Empty;
         var remaining = reset - now;
         if (remaining <= TimeSpan.Zero) return "Refreshing...";
         var at = reset.ToLocalTime().ToString("ddd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        return $"Resets in {TimeFormatter.FormatRemainingLong(remaining)} ({at})";
+        var text = $"Resets in {TimeFormatter.FormatRemainingLong(remaining)} ({at})";
+        if (runsOutAt is { } empty && empty > now && empty < reset)
+            text += $" · at this pace, runs out {empty.ToLocalTime().ToString("ddd HH:mm", System.Globalization.CultureInfo.InvariantCulture)}";
+        return text;
     }
 
     /// <summary>The "could run out by" line. Text is null when there is nothing useful to say (stale data, limit reached).</summary>

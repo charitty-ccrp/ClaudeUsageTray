@@ -6,7 +6,10 @@ namespace ClaudeUsageTray.UI;
 
 internal enum StatusTone { None, Info, Warning, Error }
 
-internal sealed record WindowRow(string Key, string Label, int Percent, UsageLevel Level, string Detail);
+/// <param name="Elapsed">Share of the window's time already gone (0..1) for the bar's time marker; null when unknown.</param>
+/// <param name="Ahead">Used faster than time passes: the marker is drawn as a warning.</param>
+internal sealed record WindowRow(string Key, string Label, int Percent, UsageLevel Level, string Detail,
+    double? Elapsed = null, bool Ahead = false);
 
 /// <summary>Everything the popup paints, as plain text/numbers, so the panel has no logic and the content is testable.</summary>
 internal sealed record PanelModel(
@@ -53,10 +56,15 @@ internal static class PanelModelBuilder
                 var percent = UsageMath.DisplayUtilization(window.Entry.Utilization);
                 var level = UsageColor.Classify(percent);
 
+                var elapsed = UsagePace.Elapsed(window.Key, window.Entry.ResetsAt, now);
+                var ahead = UsagePace.IsAhead(window.Key, window.Entry, now);
+
                 if (window.Key == UsageSnapshot.FiveHourKey)
-                    primary = new WindowRow(window.Key, window.Label, percent, level, UsageText.PrimaryDetail(state, now));
+                    primary = new WindowRow(window.Key, window.Label, percent, level, UsageText.PrimaryDetail(state, now), elapsed, ahead);
                 else
-                    others.Add(new WindowRow(window.Key, window.Label, percent, level, UsageText.WindowDetail(window.Entry, now)));
+                    others.Add(new WindowRow(window.Key, window.Label, percent, level,
+                        UsageText.WindowDetail(window.Entry, now, state.IsStale ? null : UsagePace.RunsOutAt(window.Key, window.Entry, now)),
+                        elapsed, ahead));
             }
 
             var projection = tracker.Current(UsageSnapshot.FiveHourKey, now, snapshot.FiveHour);
@@ -127,7 +135,8 @@ internal static class PanelModelBuilder
 
     private static string Sign(PanelModel m)
     {
-        static string Row(WindowRow? r) => r is null ? "-" : $"{r.Key}:{r.Percent}:{r.Level}:{r.Detail}";
+        // the time marker moves slowly: whole percent steps are enough to repaint
+        static string Row(WindowRow? r) => r is null ? "-" : $"{r.Key}:{r.Percent}:{r.Level}:{r.Detail}:{(int?)(r.Elapsed * 100)}:{r.Ahead}";
         return string.Join('', m.Title, m.Badge, Row(m.Primary), m.BurnLine, m.BurnWarn, string.Join('', m.Others.Select(Row)),
             m.Status, m.Tone, m.Footer, m.ShortStatus, m.IsStale, m.EstimateLine, m.NeedsSignIn);
     }

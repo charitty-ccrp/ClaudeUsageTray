@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using ClaudeUsageTray.App;
 using ClaudeUsageTray.Models;
 using ClaudeUsageTray.Services;
@@ -68,6 +69,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _balloonOpensSignIn; // the balloon on screen is a sign-in hint, so clicking it opens the sign-in window
     private DateTimeOffset? _loginExpiresAt; // Claude Code's refreshTokenExpiresAt, re-read after every check
     private bool _loginExpiryWarned;
+    private readonly AwayAlertHold _awayAlerts = new();
 
     private AppConfig _config;
     private string? _sessionKey;
@@ -142,7 +144,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _notifyIcon.BalloonTipClosed += (_, _) => _balloonOpensSignIn = false;
         _notifyIcon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
 
-        _timer.Tick += (_, _) => { _service.Tick(); RefreshUi(); MaybeCheckForUpdates(); };
+        _timer.Tick += (_, _) => { _service.Tick(); RefreshUi(); MaybeCheckForUpdates(); ReleaseAwayAlerts(); };
         _timer.Start();
 
         StartWatchers();
@@ -354,8 +356,46 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var alerts = NotificationFilter.Apply(_notifications.Evaluate(state), _config, DateTime.Now);
         if (alerts.Count == 0) return;
 
+        // a balloon nobody sees is lost: keep it until the user is back (see ReleaseAwayAlerts)
+        if (IdleTime() >= AwayAlertHold.AwayAfter)
+        {
+            _awayAlerts.Hold(alerts);
+            return;
+        }
+        ShowToast(alerts);
+    }
+
+    /// <summary>Called every second: once there is input again, shows what was held while the user was away.</summary>
+    private void ReleaseAwayAlerts()
+    {
+        if (_awayAlerts.Count == 0 || IdleTime() >= TimeSpan.FromSeconds(30)) return;
+        var held = NotificationFilter.Apply(_awayAlerts.Release(), _config, DateTime.Now); // settings or quiet hours may have changed
+        if (held.Count > 0) ShowToast(held);
+    }
+
+    private void ShowToast(IReadOnlyList<UsageNotification> alerts)
+    {
         var toast = UsageText.Toast(alerts, DateTimeOffset.UtcNow);
         _notifyIcon.ShowBalloonTip(10_000, toast.Title, toast.Text, toast.Warn ? ToolTipIcon.Warning : ToolTipIcon.Info);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint Size;
+        public uint Time;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+    /// <summary>Time since the last keyboard or mouse input; zero if Windows cannot say (never hold alerts by mistake).</summary>
+    private static TimeSpan IdleTime()
+    {
+        var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+        return GetLastInputInfo(ref info)
+            ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.Time))
+            : TimeSpan.Zero;
     }
 
     private void RefreshUi()
@@ -372,10 +412,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // re-render the icon only when something visible changed (each render allocates a GDI icon)
         // a quiet (brief, transient) failure keeps the normal icon; only a lasting problem marks the value stale
         var showStale = _state.IsStale && !_state.IsQuietFailure;
-        var key = $"{percent}|{level}|{showStale}";
+        int? weekly = _config.IconShowsWeekly && snapshot?.Usage.SevenDay is { } week ? UsageMath.DisplayUtilization(week.Utilization) : null;
+        var key = $"{percent}|{level}|{showStale}|{weekly}";
         if (key != _iconKey)
         {
-            var next = TrayIconRenderer.Render(percent, level, showStale);
+            var next = TrayIconRenderer.Render(percent, level, showStale, weekly);
             _notifyIcon.Icon = next.Icon;
             _iconHandle?.Dispose();
             _iconHandle = next;

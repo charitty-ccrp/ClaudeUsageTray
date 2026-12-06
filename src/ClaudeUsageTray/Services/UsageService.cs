@@ -16,6 +16,11 @@ public sealed class UsageService : IDisposable
     private readonly SynchronizationContext? _ui;
     private readonly SemaphoreSlim _wake = new(0, 1);
 
+    /// <summary>Shortest time between two automatic or manual requests while the last one succeeded.</summary>
+    public static readonly TimeSpan MinRequestGap = TimeSpan.FromSeconds(15);
+
+    private long _lastRequestTicks = long.MinValue / 2; // wall-clock (not _clock), so test clocks never stall the loop
+
     /// <summary>Transient failures stay quiet (last value shown normally) for this many attempts...</summary>
     public const int QuietFailureLimit = 3;
 
@@ -109,6 +114,12 @@ public sealed class UsageService : IDisposable
         {
             try
             {
+                // repeated Refresh clicks (or wake-ups) while the value is fresh and healthy would only ask Claude again
+                // for the same number; failures and first reads are never delayed, so a new sign-in shows at once
+                var sinceLast = TimeSpan.FromMilliseconds(Environment.TickCount64 - _lastRequestTicks);
+                if (State.Error == UsageErrorKind.None && State.Snapshot is not null && sinceLast < MinRequestGap)
+                    await Task.Delay(MinRequestGap - sinceLast, cancellationToken).ConfigureAwait(false);
+                _lastRequestTicks = Environment.TickCount64;
                 await RefreshOnceAsync(cancellationToken).ConfigureAwait(false);
                 if (LastDelay is { } delay && !_paused)
                     await _wake.WaitAsync(delay, cancellationToken).ConfigureAwait(false);

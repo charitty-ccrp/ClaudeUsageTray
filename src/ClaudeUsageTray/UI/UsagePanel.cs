@@ -118,7 +118,7 @@ internal sealed class UsagePanel : Control
             y += bigHeight + Px(4);
 
             var barHeight = Px(10);
-            if (g is not null) PanelPainter.Bar(g, new Rectangle(pad, y, inner, barHeight), primary.Percent, UsageColor.Bar(primary.Level, Theme.IsDark));
+            if (g is not null) PanelPainter.Bar(g, new Rectangle(pad, y, inner, barHeight), primary.Percent, UsageColor.Bar(primary.Level, Theme.IsDark), primary.Elapsed, primary.Ahead);
             y += barHeight + Px(8);
 
             if (primary.Detail.Length > 0)
@@ -159,7 +159,7 @@ internal sealed class UsagePanel : Control
             y += Px(20);
 
             var barHeight = Px(6);
-            if (g is not null) PanelPainter.Bar(g, new Rectangle(pad, y, inner, barHeight), row.Percent, UsageColor.Bar(row.Level, Theme.IsDark));
+            if (g is not null) PanelPainter.Bar(g, new Rectangle(pad, y, inner, barHeight), row.Percent, UsageColor.Bar(row.Level, Theme.IsDark), row.Elapsed, row.Ahead);
             y += barHeight + Px(5);
 
             if (row.Detail.Length > 0)
