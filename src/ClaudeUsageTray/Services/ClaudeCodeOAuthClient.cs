@@ -87,6 +87,9 @@ public sealed class ClaudeCodeOAuthClient : IUsageProvider, IDisposable
         return Task.FromResult(string.IsNullOrWhiteSpace(subscription) ? null : ClaudeUsageClient.FormatPlanName(subscription));
     }
 
+    /// <summary>Whether the file currently holds a usable login (an access token).</summary>
+    public bool HasLogin() => ReadCredential().Credential is not null;
+
     /// <summary>When Claude Code's login itself (its refresh token) runs out, if the file says; null when unknown or signed out.</summary>
     public DateTimeOffset? LoginExpiresAt() => ReadCredential().Credential?.LoginExpiresAt;
 

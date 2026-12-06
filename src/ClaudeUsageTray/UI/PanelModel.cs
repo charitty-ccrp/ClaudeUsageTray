@@ -39,7 +39,7 @@ internal sealed record PanelModel(
 internal static class PanelModelBuilder
 {
     public static PanelModel Build(UsageState state, DateTimeOffset now, BurnRateTracker tracker, string badge,
-        int? credentialAgeDays, bool refreshing, int? estimatePercent = null, TimeSpan? loginExpiresIn = null)
+        int? credentialAgeDays, bool refreshing, int? estimatePercent = null, TimeSpan? loginExpiresIn = null, bool signingIn = false)
     {
         WindowRow? primary = null;
         var others = new List<WindowRow>();
@@ -63,7 +63,7 @@ internal static class PanelModelBuilder
             (burn, burnWarn) = UsageText.BurnLine(snapshot.FiveHour, now, projection, state.IsStale);
         }
 
-        var (status, tone) = Status(state, credentialAgeDays, loginExpiresIn);
+        var (status, tone) = signingIn ? (UsageText.SigningIn, StatusTone.Info) : Status(state, credentialAgeDays, loginExpiresIn);
         var footer = Footer(state, now, refreshing);
         var title = UsageText.PlanTitle(state);
 

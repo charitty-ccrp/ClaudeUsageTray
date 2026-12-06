@@ -10,16 +10,25 @@ namespace ClaudeUsageTray.Services;
 /// expired the CLI renews it with its own refresh token (and rewrites ~/.claude/.credentials.json) before printing
 /// the status, then exits within a second or two. It never prompts and never installs anything. The renewal is done
 /// by Claude Code itself, so this app still never touches the refresh token.</item>
-/// <item>visible, a PowerShell window running "claude auth login --claudeai", for the manual "Sign in..." menu item:
-/// the Claude subscription login (no chooser, no trust prompt), in case the refresh token itself is gone and the user
-/// needs to log in again. Any prompt there is answered by the user.</item>
+/// <item>hidden, "claude auth login --claudeai", for "Sign in": Claude Code opens the sign-in page in the browser and
+/// writes the new login when the user finishes there, so no window is needed. If it cannot finish that way (it ends
+/// without a login, or runs past SignInTimeout) the tray falls back to the visible window below.</item>
+/// <item>visible, a PowerShell window running "claude auth login --claudeai": the fallback, where any prompt (e.g.
+/// pasting a code) is answered by the user.</item>
 /// </list>
 /// </summary>
 public sealed class ClaudeCodeLauncher(string? arguments = null, string? workingDirectory = null, Func<string?>? resolve = null,
-    bool hidden = false) : IDisposable
+    bool hidden = false, TimeSpan? hiddenTimeout = null) : IDisposable
 {
     /// <summary>A hidden run that is still going after this long is stuck (e.g. waiting for input nobody can see): stop it.</summary>
     public static readonly TimeSpan HiddenTimeout = TimeSpan.FromSeconds(60);
+
+    /// <summary>How long a hidden sign-in may wait for the user to finish in the browser before the visible fallback.</summary>
+    public static readonly TimeSpan SignInTimeout = TimeSpan.FromMinutes(3);
+
+    public const string SignInArguments = "auth login --claudeai";
+
+    private readonly TimeSpan _hiddenTimeout = hiddenTimeout ?? HiddenTimeout;
 
     private readonly string _workingDirectory = workingDirectory ??
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -38,7 +47,7 @@ public sealed class ClaudeCodeLauncher(string? arguments = null, string? working
             {
                 if (!_process.HasExited)
                 {
-                    if (!hidden || DateTime.Now - _process.StartTime < HiddenTimeout) return true;
+                    if (!hidden || DateTime.Now - _process.StartTime < _hiddenTimeout) return true;
                     _process.Kill(entireProcessTree: true);
                 }
             }
@@ -99,9 +108,13 @@ public sealed class ClaudeCodeLauncher(string? arguments = null, string? working
 
     /// <summary>PowerShell arguments that keep the window open and run the subscription login (single quotes doubled).</summary>
     public static string PowerShellLoginArguments(string claudePath) =>
-        $"-NoExit -Command \"& '{claudePath.Replace("'", "''")}' auth login --claudeai\"";
+        $"-NoExit -Command \"& '{claudePath.Replace("'", "''")}' {SignInArguments}\"";
 
-    /// <summary>The "Sign in..." launcher, built at click time so a freshly installed claude is found.</summary>
+    /// <summary>The windowless "Sign in" launcher: Claude Code takes the user to the browser by itself.</summary>
+    public static ClaudeCodeLauncher ForHiddenSignIn() =>
+        new(arguments: SignInArguments, hidden: true, hiddenTimeout: SignInTimeout);
+
+    /// <summary>The visible fallback sign-in launcher, built at click time so a freshly installed claude is found.</summary>
     public static ClaudeCodeLauncher ForSignIn() => FindClaude() is { } claude
         ? new ClaudeCodeLauncher(arguments: PowerShellLoginArguments(claude),
             resolve: () => Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
@@ -130,6 +143,19 @@ public sealed class ClaudeCodeLauncher(string? arguments = null, string? working
                 if (exists(candidate)) return candidate;
             }
         return null;
+    }
+
+    /// <summary>Ends the process we started, if it is still running (e.g. the user gave up on the browser sign-in).</summary>
+    public void Stop()
+    {
+        try
+        {
+            if (_process is { HasExited: false } process) process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            // already gone
+        }
     }
 
     public void Dispose() => _process?.Dispose();

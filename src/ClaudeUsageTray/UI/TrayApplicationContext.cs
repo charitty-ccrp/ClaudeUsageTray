@@ -59,6 +59,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     // itself is gone and a real login is needed.
     private readonly ClaudeCodeLauncher _claudeCodeAutoLauncher = new(arguments: "auth status", hidden: true);
     private ClaudeCodeLauncher? _claudeCodeSignInLauncher;
+    private ClaudeCodeLauncher? _hiddenSignIn; // the windowless sign-in while the user finishes it in the browser
+    private readonly System.Windows.Forms.Timer _signInWatchTimer = new() { Interval = 2000 };
     private readonly ToolStripMenuItem _signInItem = new("Sign in to Claude Code...") { Visible = false };
     private readonly System.Windows.Forms.Timer _launchRecheckTimer = new() { Interval = (int)AppConstants.ClaudeCodeLaunchRecheckDelay.TotalMilliseconds };
     private DateTimeOffset? _claudeCodeLastRenewal;
@@ -127,6 +129,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.Add("Exit", null, (_, _) => ExitApp());
 
         _launchRecheckTimer.Tick += (_, _) => { _launchRecheckTimer.Stop(); _service.RequestRefresh(); };
+        _signInWatchTimer.Tick += (_, _) => Guard("sign-in watch", OnSignInWatchTick);
 
         _popup.RefreshClicked += (_, _) => _service.RequestRefresh();
         _popup.SettingsClicked += (_, _) => ShowSettings();
@@ -259,12 +262,71 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    /// <summary>Manual fallback: a PowerShell window running "claude auth login --claudeai", in case the automatic renewal cannot fix it (e.g. logged out).</summary>
+    /// <summary>
+    /// "Sign in": runs "claude auth login --claudeai" with no window, so the user only sees the browser sign-in page.
+    /// Clicking again while it waits, or the CLI ending (or timing out) without a login, opens the visible window instead.
+    /// </summary>
     private void SignInToClaudeCode()
+    {
+        if (_hiddenSignIn is not null)
+        {
+            Logger.Info("Sign in clicked again while the browser sign-in was pending; opening the sign-in window.");
+            StopHiddenSignIn();
+            OpenSignInWindow();
+            return;
+        }
+        var launcher = ClaudeCodeLauncher.ForHiddenSignIn();
+        var (started, _) = launcher.Launch();
+        if (!started)
+        {
+            launcher.Dispose();
+            OpenSignInWindow(); // says why (e.g. claude not installed) or works where the hidden run could not start
+            return;
+        }
+        _hiddenSignIn = launcher;
+        Logger.Info("Started \"claude auth login --claudeai\" with no window; waiting for the user to finish in the browser.");
+        _signInWatchTimer.Start();
+        RefreshUi();
+    }
+
+    private void OnSignInWatchTick()
+    {
+        if (_hiddenSignIn is null)
+        {
+            _signInWatchTimer.Stop();
+            return;
+        }
+        if (_hiddenSignIn.IsRunning) return; // IsRunning also stops it once SignInTimeout has passed
+        StopHiddenSignIn();
+
+        if (_oauthClient?.HasLogin() == true)
+        {
+            Logger.Info("Claude Code sign-in finished.");
+            _service.RequestRefresh(); // in case the file watcher missed the write
+            _notifyIcon.ShowBalloonTip(5000, "Signed in to Claude Code", "Usage will show in a moment.", ToolTipIcon.Info);
+        }
+        else
+        {
+            Logger.Info("The browser sign-in ended without a login; opening the sign-in window instead.");
+            OpenSignInWindow();
+        }
+        RefreshUi();
+    }
+
+    private void StopHiddenSignIn()
+    {
+        _signInWatchTimer.Stop();
+        _hiddenSignIn?.Stop();
+        _hiddenSignIn?.Dispose();
+        _hiddenSignIn = null;
+    }
+
+    /// <summary>Fallback: a PowerShell window running "claude auth login --claudeai", where the user can answer any prompt.</summary>
+    private void OpenSignInWindow()
     {
         if (_claudeCodeSignInLauncher?.IsRunning == true)
         {
-            MessageBox.Show("Claude Code is already open.", "Claude Usage", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("The Claude Code sign-in window is already open.", "Claude Usage", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         _claudeCodeSignInLauncher?.Dispose();
@@ -462,7 +524,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private PanelModel BuildModel(DateTimeOffset now) =>
         PanelModelBuilder.Build(_state, now, _service.BurnRates, SourceBadge(), CredentialAgeDays(), _service.IsRefreshing,
-            CurrentEstimate(now), _loginExpiresAt - now);
+            CurrentEstimate(now), _loginExpiresAt - now, signingIn: _hiddenSignIn is not null);
 
     private string SourceBadge() =>
         _mock ? "Mock data" : _config.AuthMode == AuthMode.ClaudeCodeOAuth ? "Claude Code" : "Cookie";
@@ -830,6 +892,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // disposing only stops tracking the process handle; it does not close a CLI window the user is still using
         _claudeCodeAutoLauncher.Dispose();
         _claudeCodeSignInLauncher?.Dispose();
+        StopHiddenSignIn();
+        _signInWatchTimer.Dispose();
         _service.StateChanged -= OnStateChanged;
         _service.RefreshingChanged -= OnRefreshingChanged;
         _service.Dispose();

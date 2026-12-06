@@ -86,6 +86,19 @@ public class ClaudeCodeLauncherTests
     }
 
     [Fact]
+    public void A_hidden_run_with_a_longer_timeout_is_not_cut_off_early_and_stop_ends_it()
+    {
+        var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
+        using var launcher = new ClaudeCodeLauncher(arguments: "-n 30 127.0.0.1", workingDirectory: Path.GetTempPath(), resolve: () => ping,
+            hidden: true, hiddenTimeout: TimeSpan.FromMinutes(3));
+
+        Assert.True(launcher.Launch().Started);
+        Assert.True(launcher.IsRunning);
+        launcher.Stop();
+        Assert.True(SpinWait.SpinUntil(() => !launcher.IsRunning, TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
     public void Reports_a_helpful_error_when_claude_is_not_installed()
     {
         using var launcher = new ClaudeCodeLauncher(resolve: () => null);

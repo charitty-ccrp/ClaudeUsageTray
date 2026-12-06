@@ -268,6 +268,18 @@ public class PanelModelTests
     }
 
     [Fact]
+    public void While_signing_in_the_popup_says_to_finish_in_the_browser()
+    {
+        var state = Ok(40) with { IsStale = true, Error = UsageErrorKind.SignedOut, NextAttemptAt = null };
+
+        var model = PanelModelBuilder.Build(state, Now, new BurnRateTracker(), "Claude Code", null, false, signingIn: true);
+
+        Assert.Equal(UsageText.SigningIn, model.Status);
+        Assert.Equal(StatusTone.Info, model.Tone);
+        Assert.True(model.NeedsSignIn); // the button stays, so a second click can open the sign-in window
+    }
+
+    [Fact]
     public void Login_about_to_run_out_warns_and_offers_sign_in()
     {
         var soon = PanelModelBuilder.Build(Ok(10), Now, new BurnRateTracker(), "Claude Code", null, false, loginExpiresIn: TimeSpan.FromHours(30));

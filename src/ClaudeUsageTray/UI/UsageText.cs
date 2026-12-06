@@ -42,6 +42,9 @@ internal static class UsageText
         _ => string.Empty,
     };
 
+    public const string SigningIn =
+        "Finish signing in on the page that opened in your browser; this updates by itself. No page opened? Click Sign in again.";
+
     /// <summary>Warn this far ahead of Claude Code's login running out, so the user can sign in again before the tray goes dark.</summary>
     public static readonly TimeSpan LoginExpiryWarningLead = TimeSpan.FromDays(2);
 
